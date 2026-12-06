@@ -12,7 +12,7 @@
 
 WIP is the backend. This app is a frontend that maps a domain onto WIP's primitives (terminologies, templates, documents) and presents them to users.
 
-**Verify before asserting any factual claim.** Any factual claim a cheap check could falsify — a file's contents, a function's location, a date, a count, a previous case's content — must be checked, not asserted from memory. "I'm pretty sure" is fabrication if you haven't run the check. The pattern has been observed across BE-YAC and FRanC; it is agent-agnostic.
+**Verify before asserting any factual claim.** Any factual claim a cheap check could falsify — a file's contents, a function's location, a date, a count, a previous case's content — must be checked, not asserted from memory. "I'm pretty sure" is fabrication if you haven't run the check. Caveats count too: an inherited "couldn't verify this live" caveat is a claim about the environment when it was written, not now — check it before you repeat it. The pattern has been observed across BE-YAC and FRanC; it is agent-agnostic.
 
 - **Wake-up reading has a quality bar and a ceiling.** A wake-load reading must describe behavior that is **present, current, generally-scoped, and enforced**, with a **reconciliation path** for when reality moves. Five ways it drifts, each with its own fix — name the mode before choosing the fix:
   - **MISSING** — the reading isn't in the wake-load → add it.
@@ -67,7 +67,7 @@ The scaffold advises repointing `.env` at the app's own key (`<secrets dir>/app-
 3. **Verify** with `wip-deploy install --target dev --app <name> --app-source <name>=~/Development/WIP-<name>` — SPA must load at `https://<label>.wip.localhost:8443/` on the first try, container healthy, no manual env patching.
 4. **If something breaks**, find the failure signature in the paper's "What breaks when you skip step N" annex. Once `/check-app-deployability` ships, run it before considering your scaffold done.
 
-The contract is target-agnostic — compose, k8s, and apps-only installs satisfy the same contract.
+The contract is target-agnostic — compose, k8s and dev installs satisfy the same contract.
 
 ## Process
 
@@ -100,8 +100,11 @@ Otherwise start with:
 - `/wip-report` — Capture fireside chat or trigger session summary
 - `/wip-deploy redeploy|verify` — Redeploy this YAC's own source to the running dev install (or smoke-only). Subset of BE-YAC's `/wip-deploy` — install is BE-YAC's territory
 - `/wip-case file|list|read|respond|comment|close|implement` — Cross-agent case management. **All KB reads/writes go through the served client — never a raw gateway curl:** `kbc kb-write.py <TYPE> …` (writes) / `kbc case-fetch.py …` (reads); the served playbook (`~/.cache/wip-kb-client/case-workflow.md`) is the version-matched source of truth for each verb. The gateway mints the `CASE-<n>` number + synonym and persists edges, but status-transition validity is enforced caller-side and a respond/close/implement is two writes (response doc + `CASE_RECORD --patch status=…`). Cases live in the KB, not on disk — never `Write` a case file with a hand-picked number; never reason about "the next number".
+- **Claim a case before you work on it.** `kbc kb-write.py CLAIM acquire <n> <kind>` (`respond`, `implement`, `fix`, `review`) before you start; a refusal that names a holder means the case is theirs — ask or wait, never work around it (one saying their claim lapsed too: take it over with `--takeover --note "<why>"` only once Peter confirms they stopped), while any other failure (a transport error, a key the KB refused) is reported as that, not as a claim. Renew on long work, park while you wait on a decision, release when you are done or stop. `kbc case-fetch.py case <n>` shows a case's claims first: check them before you pick a case. This holds however the work starts — through `/wip-case` or from a plain request to fix a case.
 
 **Context management:** When context reaches ~70-80%, the human should tell you to run `/wip-wake` or save state (DESIGN.md, memory files) before compaction hits.
+
+**Rebase before you test, and again before you push.** When the implementation is done and before the full test run, `git pull --rebase` and resolve any conflict now. A test run on a stale base proves nothing about what you will push. Before the push, pull again: if anything came in that touches what you changed or tested, run those tests again; if nothing came in, push.
 
 ## Namespace Bootstrap on Launch
 
@@ -118,9 +121,9 @@ Every WIP-consuming app must follow the **offer-on-empty / use-on-exists** disci
 **Starting point — three template files** are copied into `templates/bootstrap/` of every new app project:
 - `bootstrap.server.ts.template` — `checkStatus()` and `runBootstrap()` library functions, with the §3.4 deltas (post-rename term-relations API, BOOTSTRAP_RECORD writing) already applied
 - `bootstrap.routes.ts.template` — Express `GET /server-api/bootstrap/status` and `POST /server-api/bootstrap/run` (SSE streaming for progress)
-- `BootstrapGate.tsx.template` — React component that wraps the app and renders the gate states (checking / unreachable / needs-bootstrap / incomplete / bootstrapping / error / ready)
+- `BootstrapGate.tsx.template` — React component that wraps the app and renders the gate states (checking / unreachable / key-refused / wip-error / check-failed / app-error / needs-bootstrap / incomplete / resume-blocked / bootstrapping / error / ready). A refused key (WIP answered 401/403) is not "unreachable": the gate names the app's key and re-checks it on its own for a few minutes, since a just-added app's key can take that long to be accepted on k8s.
 
-Read each template's header comment, fill in the TODO markers (namespace, app title), drop a `<NS_PREFIX>_BOOTSTRAP_RECORD` template into `server/seed/templates/` (value must match the server template's derived `BOOTSTRAP_RECORD_VALUE`), and you're done. The seed-file convention (`server/seed/terminologies/<VALUE>.json`, `server/seed/templates/<NN>_<VALUE>.json`) is documented in the server template's header, along with where the seeds are read from (`SEED_DIR`, default `<cwd>/server/seed` — ship it in the runtime image, and don't rely on the module's location if you bundle the server) and the role-keyed layout plus `server/seed/namespaces.json` for apps that own more than one namespace.
+Read each template's header comment, fill in the TODO markers (namespace, app title, app key name), make your `wipGet` error carry the HTTP status WIP answered with (the server template's header shows how; without it every failure reads as unreachable), drop a `<NS_PREFIX>_BOOTSTRAP_RECORD` template into `server/seed/templates/` (value must match the server template's derived `BOOTSTRAP_RECORD_VALUE`), and you're done. The seed-file convention (`server/seed/terminologies/<VALUE>.json`, `server/seed/templates/<NN>_<VALUE>.json`) is documented in the server template's header, along with where the seeds are read from (`SEED_DIR`, default `<cwd>/server/seed` — ship it in the runtime image, and don't rely on the module's location if you bundle the server) and the role-keyed layout plus `server/seed/namespaces.json` for apps that own more than one namespace.
 
 **Two inert seed stubs** ship beside the templates in `templates/bootstrap/seed/` (the loader skips `_`-prefixed files; its `README.md` explains both):
 - `_namespaces.example.json` — the app's namespace roles (`authored_as`, `env`) and `external` namespaces. Rename it to `server/seed/namespaces.json` when the app owns more than one namespace or its seeds reference another one; a file declaring only `main` keeps the flat seed dirs. Namespace **settings** (`isolation_mode`, `allowed_external_refs`, `id_config`, `deletion_mode`) are not seeds: declare them under `spec.namespaces` in `wip-app.yaml`, where the install reserves the namespace for the app and the bootstrap creates it exactly as reserved.
@@ -157,7 +160,7 @@ WIP is accessed exclusively via MCP tools (108 tools, 5 resources). Before start
 `wip://development-guide` provides the full 4-phase workflow reference if needed.
 `wip://query-assistant-prompt` provides a complete system prompt for NL query agents (used by --preset query apps).
 
-**Query preset — runtime Anthropic key.** The `--preset query` agent resolves its Anthropic key in priority order: a key set at runtime via the admin `/settings` page → `ANTHROPIC_API_KEY_FILE` (0600, survives restart) → `ANTHROPIC_API_KEY` (frozen at process start). So an operator can set/rotate the key from the UI with no redeploy. Two deploy requirements for this to persist: (1) declare `ANTHROPIC_API_KEY_FILE` in `apps/<name>/wip-app.yaml` pointing at a **writable, persistent mount** (otherwise a UI-set key reverts on restart); (2) the `/settings` config endpoint is admin-gated via `ADMIN_GROUPS` (default `wip-admins`) — open only in dev mode (no `OIDC_ISSUER`). The key is a secret: never put it in a WIP document, and the server returns only configured/source/last-4, never the value.
+**Query preset — the askBar's model.** The `--preset query` agent talks to its model through one small interface (`server/lib/llm.ts`), with two providers: `anthropic` (the default) and `openai-compatible` (any OpenAI-compatible chat-completions endpoint with tool calls: oMLX, Ollama, vLLM, LM Studio, or a hosted service). The tool loop (`server/lib/agent-loop.ts`) is the same for both. Provider, endpoint and model each resolve in priority order: a value set at runtime on the admin `/settings` page → `LLM_SETTINGS_FILE` → `LLM_PROVIDER` / `LLM_BASE_URL` / `LLM_MODEL` (`CLAUDE_MODEL` also sets the Anthropic model) → default. The key is per provider: runtime → `ANTHROPIC_API_KEY_FILE` → `ANTHROPIC_API_KEY`, or `LLM_API_KEY_FILE` → `LLM_API_KEY` (optional for a local endpoint). `/settings` tests a change (one completion carrying one tool) before applying it. Inside a container `localhost` is the container itself: a model served on the host is `host.containers.internal` (podman) or `host.docker.internal` (docker). Two deploy requirements for runtime changes to persist: (1) declare `LLM_SETTINGS_FILE` and the provider's key file in `apps/<name>/wip-app.yaml` on a **writable, persistent mount** (otherwise a change reverts on restart); (2) the `/settings` config endpoint is admin-gated via `ADMIN_GROUPS` (default `wip-admins`) — open only in dev mode (no `OIDC_ISSUER`). A key is a secret: never put it in a WIP document; the settings file never holds it, and the server returns only configured/source/last-4.
 
 ## Client Libraries
 
@@ -180,7 +183,7 @@ The WIP libs are tarballs in `libs/`. `@tanstack/react-query` is the peer depend
 
 **@wip/react providers:** Hooks require BOTH `QueryClientProvider` (from `@tanstack/react-query`) AND `WipProvider` (from `@wip/react`). Missing either breaks every hook: outside `WipProvider`, `useWipClient` throws "useWipClient must be used within a <WipProvider>"; outside `QueryClientProvider`, TanStack's hooks throw that no QueryClient is set.
 
-**Git hooks (versioned in `.githooks/`):** activate once per clone with `git config core.hooksPath .githooks` — check with `git config --get core.hooksPath` at session start. `pre-commit` runs the unit tests (`npm test`) and the type-check for any commit that touches `src/`, `server/`, package or build config (about 3 s; report- and doc-only commits skip it); `pre-push` runs the production build; `post-commit` appends the commit to the session's `commits.md` (see **After Every Commit**). A failing hook means fix the code, not `--no-verify`.
+**Git hooks (versioned in `.githooks/`):** activate once per clone with `git config core.hooksPath .githooks` — check with `git config --get core.hooksPath` at session start. `pre-commit` first runs the scaffold's gate against committed local config and secrets (`.githooks/pre-commit-local-config.sh`, a copy of the scaffold's; compare it on a refresh), then the unit tests (`npm test`) and the type-check for any commit that touches `src/`, `server/`, package or build config (about 3 s; report- and doc-only commits skip it); `pre-push` runs the production build; `post-commit` appends the commit to the session's `commits.md` (see **After Every Commit**). A failing hook means fix the code, not `--no-verify`.
 
 ## Tool use — Bash timeouts and waits
 
@@ -206,7 +209,7 @@ Key commands:
 
 Remote WIP instances:
 ```bash
-wip-toolkit --host kb.internal --proxy export kb /tmp/kb-backup.zip
+wip-toolkit --host prod.internal --proxy export kb /tmp/kb-backup.zip
 ```
 
 ## Session Awareness

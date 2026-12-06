@@ -4,6 +4,13 @@
 # tree, so a partially staged file is checked as it is on disk.
 # Activate once per clone: git config core.hooksPath .githooks
 # Emergency bypass: git commit --no-verify
+
+# First the scaffold's gate against committed local config and secrets (.env,
+# .mcp.json, .claude/kb.json, keys, any secret value under ~/.wip-deploy). It
+# is a copy of the WIP scaffold's scaffold/templates/hooks/pre-commit-local-config.sh,
+# kept in its own file so a scaffold refresh can be compared with it directly.
+"$(dirname "$0")/pre-commit-local-config.sh" || exit 1
+
 git diff --cached --name-only --diff-filter=ACMRD |
   grep -qE '^(src/|server/|tests/|package(-lock)?\.json$|tsconfig\.json$|vite\.config\.ts$|vitest\.config\.ts$)' || exit 0
 
