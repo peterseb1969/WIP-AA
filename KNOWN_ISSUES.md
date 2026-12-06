@@ -76,5 +76,8 @@ The production bundle was one 1,257 kB chunk. Every page is now loaded on first 
 
 ## Deferred decisions
 
+### Who may write: every user the gateway admits (recorded 2026-12-06)
+WIP now says plainly that authorization is the app's job: the app's own key is the only permission WIP checks, so a route that writes with that key is open to everyone the gateway lets through to the app. AA has no group check of its own. Every logged-in user who reaches AA can change the AI settings (`/server-api/config/*`), delete a whole book (`DELETE /api/book`), set up a book (`/server-api/bootstrap/run`) and load the demo (`/server-api/demo/load`), as well as edit every book's content. That is AA's choice for a single-author tool, not something the platform covers. If several people ever share an install, gate those routes on `X-WIP-Groups` (they are served under an `auth_required: true` route), or restrict the app's route with `allowed_groups` in the manifest.
+
 ### Scene auto-save vs explicit save — decided 2026-10-18
 Autosave to WIP (45 s idle, max every 5 min while typing, on leave/hide) plus an explicit Save that shows the state and answers Cmd/Ctrl+S. See ROADMAP Next Up.

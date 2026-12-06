@@ -24,6 +24,7 @@ import {
 } from 'lucide-react'
 import { bookApi } from '../lib/books'
 import { NAMESPACE, TEMPLATES, TERMINOLOGIES } from '../lib/constants'
+import { createTermUnlessExists } from '../lib/terms'
 import { clearAllDrafts } from '../components/UnsavedDraftBanner'
 import BackLink from '../components/BackLink'
 import { PROJECT_TIME_SYSTEM_DEFAULT, TermSelect } from '../components/CreateEntityModal'
@@ -1055,18 +1056,19 @@ export default function ImportPage() {
         })
       }
 
-      // Auto-create terms in index terminologies before creating documents
+      // Auto-create terms in index terminologies before creating documents.
+      // A name already in use is fine; any other refusal stops the import.
       for (const c of characters) {
         const tv = toTermValue(c.name)
-        try { await wipClient.defStore.createTerm(TERMINOLOGIES.CHARACTERS, { value: tv, label: c.name, aliases: buildTermAliases(c.name, tv, c.aliases) }, { namespace: NAMESPACE }) } catch { /* may exist */ }
+        await createTermUnlessExists(wipClient, TERMINOLOGIES.CHARACTERS, { value: tv, label: c.name, aliases: buildTermAliases(c.name, tv, c.aliases) }, { namespace: NAMESPACE })
       }
       for (const l of locations) {
         const tv = toTermValue(l.name)
-        try { await wipClient.defStore.createTerm(TERMINOLOGIES.LOCATIONS, { value: tv, label: l.name, aliases: buildTermAliases(l.name, tv, l.aliases) }, { namespace: NAMESPACE }) } catch { /* may exist */ }
+        await createTermUnlessExists(wipClient, TERMINOLOGIES.LOCATIONS, { value: tv, label: l.name, aliases: buildTermAliases(l.name, tv, l.aliases) }, { namespace: NAMESPACE })
       }
       for (const p of plotThreads) {
         const tv = toTermValue(p.title)
-        try { await wipClient.defStore.createTerm(TERMINOLOGIES.PLOT_THREADS, { value: tv, label: p.title, aliases: buildTermAliases(p.title, tv, p.aliases) }, { namespace: NAMESPACE }) } catch { /* may exist */ }
+        await createTermUnlessExists(wipClient, TERMINOLOGIES.PLOT_THREADS, { value: tv, label: p.title, aliases: buildTermAliases(p.title, tv, p.aliases) }, { namespace: NAMESPACE })
       }
 
       // Character term values a scene tag may legitimately reference: each

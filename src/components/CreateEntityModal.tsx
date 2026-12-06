@@ -7,6 +7,7 @@ import { relabelEntity, renameByCopy, NameTakenError } from '../lib/rename'
 import { useTranslation } from 'react-i18next'
 import { X, Plus } from 'lucide-react'
 import { NAMESPACE, TEMPLATES, TERMINOLOGIES } from '../lib/constants'
+import { createTermUnlessExists } from '../lib/terms'
 
 // ── Field Definition Types ───────────────────────────────
 
@@ -442,16 +443,12 @@ export default function CreateEntityModal({
             continue
           }
           const termValue = toTermValue(rawValue)
-          try {
-            await wipClient.defStore.createTerm(field.autoCreateTermIn, {
-              value: termValue,
-              label: rawValue,
-              aliases: rawValue !== termValue ? [rawValue] : [],
-            }, { namespace: NAMESPACE })
-            termsCreated = true
-          } catch {
-            // Term may already exist — that's fine, continue
-          }
+          // An existing term is fine (it is used); any other refusal stops the save.
+          if (await createTermUnlessExists(wipClient, field.autoCreateTermIn, {
+            value: termValue,
+            label: rawValue,
+            aliases: rawValue !== termValue ? [rawValue] : [],
+          }, { namespace: NAMESPACE })) termsCreated = true
           // Use the UPPER_SNAKE_CASE value in the document data
           data[field.name] = termValue
         }

@@ -19,7 +19,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import { mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { anthropicKey, getKeyStatus as anthropicKeyStatus } from './anthropic-key.js'
-import { wipGet, wipPost } from './wip-api.js'
+import { wipGet, wipPost, WipHttpError } from './wip-api.js'
 
 export type AiUse = 'ASK' | 'ANALYSE' | 'IMPORT_EXTRACT'
 export const AI_USES: AiUse[] = ['ASK', 'ANALYSE', 'IMPORT_EXTRACT']
@@ -82,8 +82,12 @@ export function forgetSettings(): void {
 async function settingsTemplate(): Promise<{ template_id: string; version: number } | null> {
   try {
     return (await wipGet(`/api/template-store/templates/by-value/AA_AI_SETTINGS?namespace=${settingsNamespace()}`)) as { template_id: string; version: number }
-  } catch {
-    return null // namespace or template not set up: the defaults apply
+  } catch (err) {
+    // Only a 404 says the settings are not set up (the defaults then apply).
+    // Anything else, such as 503 while the Registry is down, is no answer
+    // about them: thrown, so a read reports it and a save gives WIP's reason.
+    if (err instanceof WipHttpError && err.status === 404) return null
+    throw err
   }
 }
 

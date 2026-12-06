@@ -39,7 +39,8 @@ beforeEach(() => {
     { prefix: 'second-book' },
     { prefix: 'kb' },
     { prefix: 'old-copy' },
-    { prefix: 'retired', status: 'inactive' },
+    { prefix: 'retired', status: 'archived' },
+    { prefix: 'deleting', status: 'locked' },
   ]
   wip.templates = {
     aa: ['AA_BOOTSTRAP_RECORD', 'AA_PROJECT'],
@@ -47,6 +48,7 @@ beforeEach(() => {
     kb: ['KB_BOOTSTRAP_RECORD', 'BOOTSTRAP_RECORD'],
     'old-copy': ['BOOTSTRAP_RECORD', 'AA_PROJECT'],
     retired: ['AA_BOOTSTRAP_RECORD'],
+    deleting: ['AA_BOOTSTRAP_RECORD'],
   }
   wip.down = false
   wip.registryDown = false
@@ -78,8 +80,9 @@ describe('why a name is refused', () => {
 
 describe('which namespaces are books', () => {
   it('keeps the namespaces holding an AA template, sorted', async () => {
-    // kb has only the shared legacy record, not an AA template; wip and an
-    // inactive namespace are never books.
+    // kb has only the shared legacy record, not an AA template; wip is never
+    // a book, nor is a namespace that is not active (archived, or locked
+    // while it is being deleted).
     expect(await listBookNames()).toEqual(['aa', 'old-copy', 'second-book'])
   })
 
@@ -126,7 +129,7 @@ describe('requireBook', () => {
   })
 
   it('answers 404 for a namespace that is not a book', async () => {
-    for (const other of ['kb', 'nowhere', 'retired']) {
+    for (const other of ['kb', 'nowhere', 'retired', 'deleting']) {
       const { res, passed } = await call(other)
       expect(passed).toBe(false)
       expect(res.statusCode).toBe(404)

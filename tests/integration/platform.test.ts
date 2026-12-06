@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, inject, it } from 'vitest'
+import { wipErrorCode } from '@wip/client'
 import { bulk, wipClient, wipFetch } from './support/wip'
 
 /**
@@ -56,6 +57,15 @@ describe('term merge (used by Merge, src/lib/mergeEntities.ts)', () => {
 
   it('refuses to merge a term that is already deprecated (a re-run must skip it)', async () => {
     await expect(wipClient().defStore.mergeTerms(survivor, absorbed, { namespace: ns })).rejects.toThrow(/deprecated/)
+  })
+})
+
+describe('creating a term twice (used by createTermUnlessExists, src/lib/terms.ts)', () => {
+  it('refuses the second create with error_code already_exists, which the app accepts as "in use"', async () => {
+    const terminology = `${ns}:AA_LOCATIONS`
+    await wipClient().defStore.createTerm(terminology, { value: 'PC_QUAY', label: 'The Quay' }, { namespace: ns })
+    const err = await wipClient().defStore.createTerm(terminology, { value: 'PC_QUAY', label: 'The Quay' }, { namespace: ns }).catch((e: unknown) => e)
+    expect(wipErrorCode(err)).toBe('already_exists')
   })
 })
 

@@ -1,23 +1,32 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // No settings namespace in WIP: every read 404s, so the defaults apply.
-vi.mock('./wip-api.js', () => ({
-  wipGet: async (path: string) => { throw new Error(`WIP GET ${path}: 404 Not Found`) },
-  wipPost: async () => { throw new Error('no writes in unit tests') },
-}))
+// With registryDown, WIP cannot answer at all (503 registry_unavailable).
+const wip = vi.hoisted(() => ({ registryDown: false }))
+vi.mock('./wip-api.js', () => {
+  class WipHttpError extends Error {
+    constructor(readonly status: number, path: string) { super(`WIP GET ${path}: ${status}`) }
+  }
+  return {
+    WipHttpError,
+    wipGet: async (path: string) => { throw new WipHttpError(wip.registryDown ? 503 : 404, path) },
+    wipPost: async () => { throw new Error('no writes in unit tests') },
+  }
+})
 const anthropic = vi.hoisted(() => ({ key: '' }))
 vi.mock('./anthropic-key.js', () => ({
   anthropicKey: () => anthropic.key,
   getKeyStatus: () => ({ configured: !!anthropic.key, source: anthropic.key ? 'env' : 'none', last4: anthropic.key ? anthropic.key.slice(-4) : null, persistable: false }),
 }))
 
-const { checkSettings, defaultSettings, forgetSettings, providerKey, setTypedKey, targetFor } = await import('./ai-settings')
+const { checkSettings, defaultSettings, forgetSettings, loadSettings, providerKey, saveSettings, setTypedKey, targetFor } = await import('./ai-settings')
 
 const omlx = { provider_id: 'omlx', label: 'oMLX', base_url: 'http://host.containers.internal:8092' }
 const claude = { provider_id: 'claude', label: 'Claude', base_url: 'https://api.anthropic.com', key_env: 'ANTHROPIC_API_KEY' }
 
 beforeEach(() => {
   anthropic.key = ''
+  wip.registryDown = false
   forgetSettings()
   delete process.env.CLAUDE_MODEL
   delete process.env.ANALYSE_MODEL
@@ -105,5 +114,26 @@ describe('without stored settings', () => {
     const t = await targetFor('ANALYSE')
     expect('unavailable' in t).toBe(false)
     if (!('unavailable' in t)) expect(t.provider.provider_id).toBe('claude')
+  })
+})
+
+describe('while WIP cannot answer', () => {
+  // Only a 404 means "not set up". A 503 says nothing about the settings, so
+  // it must surface, not pass for an empty settings namespace.
+  it('reports the error instead of passing the defaults off as the stored settings', async () => {
+    wip.registryDown = true
+    const s = await loadSettings()
+    expect(s.source).toBe('default')
+    expect(s.error).toMatch(/503/)
+  })
+
+  it('refuses a save with WIP\'s reason, not "not set up yet"', async () => {
+    wip.registryDown = true
+    await expect(saveSettings(defaultSettings())).rejects.toThrow(/503/)
+  })
+
+  it('still says "not set up yet" when the template is missing (404)', async () => {
+    await expect(saveSettings(defaultSettings())).rejects.toThrow(/not set up yet/)
+    expect((await loadSettings()).error).toBeUndefined()
   })
 })

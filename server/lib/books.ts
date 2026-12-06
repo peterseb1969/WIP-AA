@@ -102,7 +102,9 @@ let cached: { names: string[]; at: number } | null = null
 export async function listBookNames(): Promise<string[]> {
   const namespaces = (await wipGet('/api/registry/namespaces')) as Array<{ prefix: string; status?: string }>
   const candidates = namespaces
-    .filter((n) => n.status !== 'inactive' && isValidBookName(n.prefix))
+    // Only an active namespace is a book: 'archived' and 'locked' (a deletion
+    // under way) are not, and WIP has no 'inactive' namespace status.
+    .filter((n) => (n.status ?? 'active') === 'active' && isValidBookName(n.prefix))
     .map((n) => n.prefix)
   const flags = await Promise.all(candidates.map(isAaNamespace))
   const names = candidates.filter((_, i) => flags[i]).sort()
