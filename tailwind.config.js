@@ -1,6 +1,7 @@
 /** @type {import('tailwindcss').Config} */
 export default {
-  content: ['./index.html', './src/**/*.{js,ts,jsx,tsx}'],
+  // @wip/react's components (WipFooter) carry Tailwind classes of their own.
+  content: ['./index.html', './src/**/*.{js,ts,jsx,tsx}', './node_modules/@wip/react/dist/**/*.js'],
   theme: {
     extend: {
       colors: {

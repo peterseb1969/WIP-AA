@@ -1,7 +1,7 @@
 import { Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { NavLink, Outlet } from 'react-router-dom'
-import { useDocuments } from '@wip/react'
+import { useDocuments, WipFooter } from '@wip/react'
 import { NAMESPACE, TEMPLATES } from '../lib/constants'
 import { booksPage } from '../lib/books'
 import UnsavedDraftBanner from './UnsavedDraftBanner'
@@ -125,12 +125,24 @@ export default function Layout() {
           </div>
         </header>
 
-        {/* Page content */}
-        <main className="flex-1 overflow-y-auto">
-          {/* Pages load on first visit (App.tsx); the sidebar stays meanwhile. */}
-          <Suspense fallback={<div className="p-6 text-text-muted">{t('common.loading')}</div>}>
-            <Outlet />
-          </Suspense>
+        {/* Page content; the footer stays below it, so a full-height page
+            (the scene editor) is not pushed down by it. */}
+        <main className="flex-1 flex flex-col min-h-0">
+          <div className="flex-1 min-h-0 overflow-y-auto">
+            {/* Pages load on first visit (App.tsx); the sidebar stays meanwhile. */}
+            <Suspense fallback={<div className="p-6 text-text-muted">{t('common.loading')}</div>}>
+              <Outlet />
+            </Suspense>
+          </div>
+          {/* Which build is running: the image's build stamp and commit, baked
+              by CI; hidden in local dev, where both are unset or 'dev'. */}
+          <WipFooter
+            appName="AuthorAssist"
+            buildStamp={import.meta.env.VITE_BUILD_STAMP}
+            buildSha={import.meta.env.VITE_BUILD_SHA}
+            className="flex-shrink-0 bg-white"
+            style={{ marginTop: 0, paddingTop: 6, paddingBottom: 6 }}
+          />
         </main>
       </div>
     </div>
