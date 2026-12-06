@@ -2,7 +2,6 @@
   "value": "AA_PROMPT_CONTEXT",
   "label": "Prompt Context",
   "description": "Which parts of the book an analysis prompt sends to Claude",
-  "extensible": false,
   "terms": [
     {
       "value": "SCENE_PROSE",

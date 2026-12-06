@@ -2,7 +2,6 @@
   "value": "AA_CHAPTER_STATUS",
   "label": "Chapter Status",
   "description": "Chapter writing progress",
-  "extensible": false,
   "terms": [
     {
       "value": "OUTLINE",

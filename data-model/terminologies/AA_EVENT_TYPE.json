@@ -2,7 +2,6 @@
   "value": "AA_EVENT_TYPE",
   "label": "Event Type",
   "description": "Scene or event classification",
-  "extensible": false,
   "terms": [
     {
       "value": "SCENE",

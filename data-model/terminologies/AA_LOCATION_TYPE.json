@@ -2,7 +2,6 @@
   "value": "AA_LOCATION_TYPE",
   "label": "Location Type",
   "description": "Kind of place or setting",
-  "extensible": false,
   "terms": [
     {
       "value": "CITY",

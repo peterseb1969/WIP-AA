@@ -2,7 +2,6 @@
   "value": "AA_MEDIA_ROLE",
   "label": "Media Role",
   "description": "What an attached file is for, on the entity it is attached to",
-  "extensible": false,
   "terms": [
     {
       "value": "PORTRAIT",

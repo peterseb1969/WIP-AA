@@ -2,7 +2,6 @@
   "value": "AA_PLOT_THREAD_STATUS",
   "label": "Plot Thread Status",
   "description": "Plot thread lifecycle state",
-  "extensible": false,
   "terms": [
     {
       "value": "OPEN",

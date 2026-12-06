@@ -2,7 +2,6 @@
   "value": "AA_TIME_SYSTEM",
   "label": "Time System",
   "description": "How the project measures story time",
-  "extensible": false,
   "terms": [
     {
       "value": "CALENDAR",

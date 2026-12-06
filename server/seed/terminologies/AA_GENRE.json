@@ -2,7 +2,6 @@
   "value": "AA_GENRE",
   "label": "Genre",
   "description": "Project genre classification",
-  "extensible": false,
   "terms": [
     {
       "value": "FANTASY",

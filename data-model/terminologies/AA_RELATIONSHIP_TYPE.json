@@ -2,7 +2,6 @@
   "value": "AA_RELATIONSHIP_TYPE",
   "label": "Relationship Type",
   "description": "Character relationship types (family and dynamic)",
-  "extensible": false,
   "terms": [
     {
       "value": "CHILD_OF",

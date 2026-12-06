@@ -317,14 +317,14 @@ export async function runBootstrap(
     progress('terminologies', `Creating ${terminologies.length} terminologies...`)
     // Forward every behavioural flag the seed declares, preserving an
     // explicit false — a whitelist or truthy spread silently drops what the
-    // seed file says (extensible was dropped this way before).
+    // seed file says. WIP refuses a field it does not know (422), so only
+    // the flags WIP still has: a terminology's `extensible` is gone.
     const termBulk = terminologies.map((t) => ({
       value: t.value,
       label: t.label,
       description: t.description || '',
       namespace: ns,
       ...(t.mutable !== undefined ? { mutable: t.mutable } : {}),
-      ...(t.extensible !== undefined ? { extensible: t.extensible } : {}),
       ...(t.case_sensitive !== undefined ? { case_sensitive: t.case_sensitive } : {}),
       ...(t.allow_multiple !== undefined ? { allow_multiple: t.allow_multiple } : {}),
     }))

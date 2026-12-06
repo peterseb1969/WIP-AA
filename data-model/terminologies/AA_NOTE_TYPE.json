@@ -2,7 +2,6 @@
   "value": "AA_NOTE_TYPE",
   "label": "Note Type",
   "description": "Scratchpad note categories",
-  "extensible": false,
   "terms": [
     {
       "value": "IDEA",
