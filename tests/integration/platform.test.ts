@@ -30,9 +30,15 @@ describe('term merge (used by Merge, src/lib/mergeEntities.ts)', () => {
     expect(aliases).not.toContain('The Docks') // the app adds the label itself
   })
 
-  it('leaves the absorbed term deprecated, pointing at the survivor', async () => {
+  it('leaves the absorbed term deprecated, pointing at the survivor (listed with status=deprecated)', async () => {
+    const { json } = await wipFetch('GET', `${termsUrl()}&status=deprecated&page_size=1000`)
+    expect((json as { items: Array<{ term_id: string }> }).items.find((t) => t.term_id === absorbed))
+      .toMatchObject({ status: 'deprecated', replaced_by_term_id: survivor })
+  })
+
+  it('resolves a read by the absorbed id to the survivor (the Registry follows the merge)', async () => {
     const { json } = await wipFetch('GET', `/api/def-store/terms/${absorbed}?namespace=${ns}`)
-    expect(json).toMatchObject({ status: 'deprecated', replaced_by_term_id: survivor })
+    expect(json).toMatchObject({ term_id: survivor, value: 'PC_HARBOUR', status: 'active' })
   })
 
   it('lists deprecated terms by default, and hides them with status=active (the app always asks for active)', async () => {
@@ -55,8 +61,12 @@ describe('term merge (used by Merge, src/lib/mergeEntities.ts)', () => {
     expect((json as { results: Array<{ status: string; error: string }> }).results[0]).toMatchObject({ status: 'error' })
   })
 
-  it('refuses to merge a term that is already deprecated (a re-run must skip it)', async () => {
-    await expect(wipClient().defStore.mergeTerms(survivor, absorbed, { namespace: ns })).rejects.toThrow(/deprecated/)
+  it('refuses merging the pair again (both ids now name the survivor), so a re-run must skip it', async () => {
+    // The app's re-run skips the merge because the absorbed name already
+    // resolves to the survivor's term (src/lib/mergeEntities.ts).
+    const err = await wipClient().defStore.mergeTerms(survivor, absorbed, { namespace: ns }).catch((e: unknown) => e)
+    expect(wipErrorCode(err)).toBe('invalid_request')
+    expect(String(err)).toMatch(/into itself/)
   })
 })
 

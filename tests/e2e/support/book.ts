@@ -28,7 +28,17 @@ export async function terms(terminology: string, items: Array<{ value: string; l
 }
 
 export async function term(id: string) {
-  return (await wipFetch('GET', `/api/def-store/terms/${id}?namespace=${ns()}`)).json as { status: string; label: string; aliases: string[]; replaced_by_term_id?: string }
+  return (await wipFetch('GET', `/api/def-store/terms/${id}?namespace=${ns()}`)).json as { term_id: string; status: string; label: string; aliases: string[]; replaced_by_term_id?: string }
+}
+
+/**
+ * A term merged away, read from its terminology's deprecated terms. A read by
+ * its id cannot show it: WIP resolves ids through the Registry, which follows
+ * the merge, so GET /terms/<absorbed id> answers the survivor.
+ */
+export async function mergedAway(terminology: string, id: string) {
+  const { json } = await wipFetch('GET', `/api/def-store/terminologies/${ns()}:${terminology}/terms?namespace=${ns()}&status=deprecated&page_size=1000`)
+  return (json as { items: Array<{ term_id: string; status: string; replaced_by_term_id?: string }> }).items.find((t) => t.term_id === id)
 }
 
 export async function doc(id: string) {

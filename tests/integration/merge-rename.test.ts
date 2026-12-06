@@ -41,8 +41,13 @@ describe('merge (Linnie Rowe into Lady Linora Thalyn)', () => {
 
   it('retires the absorbed entity and leaves its term deprecated, pointing at the survivor', async () => {
     expect((await doc(ids.linnie)).status).toBe('inactive')
+    // Read from the deprecated terms: a read by the absorbed id answers the
+    // survivor, since WIP resolves ids through the Registry, which follows merges.
+    const { json: deprecated } = await wipFetch('GET', `/api/def-store/terminologies/${ns}:AA_CHARACTERS/terms?namespace=${ns}&status=deprecated&page_size=1000`)
+    expect((deprecated as { items: Array<{ term_id: string }> }).items.find((t) => t.term_id === ids.tLinnie))
+      .toMatchObject({ status: 'deprecated', replaced_by_term_id: ids.tLinora })
     const { json } = await wipFetch('GET', `/api/def-store/terms/${ids.tLinnie}?namespace=${ns}`)
-    expect(json).toMatchObject({ status: 'deprecated', replaced_by_term_id: ids.tLinora })
+    expect(json).toMatchObject({ term_id: ids.tLinora })
     expect((await vocabulary(wipClient(), 'character')).some((t) => t.value === 'LINNIE')).toBe(false)
   })
 

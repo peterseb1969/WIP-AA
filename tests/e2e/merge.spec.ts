@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { create, doc, pick, term, terms } from './support/book'
+import { create, doc, mergedAway, pick, term, terms } from './support/book'
 import { watch } from './support/page'
 
 // Merging two characters through the Characters page: select both, keep one,
@@ -58,7 +58,10 @@ test('merge one character into another', async ({ page }) => {
   expect((await doc(ids.scene)).data.characters).toEqual([keep.value])
   expect((await doc(ids.linora)).data).toMatchObject({ description: 'Elderly, horned.', backstory: 'Called Linnie by her students.' })
   expect((await doc(ids.linnie)).status).toBe('inactive')
-  expect(await term(ids.tLinnie)).toMatchObject({ status: 'deprecated', replaced_by_term_id: ids.tLinora })
+  // The absorbed term stays behind, deprecated and pointing at the survivor;
+  // its id now resolves to the survivor.
+  expect(await mergedAway('AA_CHARACTERS', ids.tLinnie)).toMatchObject({ status: 'deprecated', replaced_by_term_id: ids.tLinora })
+  expect(await term(ids.tLinnie)).toMatchObject({ term_id: ids.tLinora })
   expect((await term(ids.tLinora)).aliases).toContain(absorb.label)
   expect(seen.problems).toEqual([])
   expect(seen.dialogs).toEqual([])
