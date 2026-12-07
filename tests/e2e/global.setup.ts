@@ -15,7 +15,8 @@ setup('namespaces and bootstrap', async () => {
   const list = await wipFetch('GET', '/api/registry/namespaces')
   for (const n of list.json as Array<{ prefix: string }>) {
     if (!n.prefix.startsWith('aa-e2e-') || mine.has(n.prefix)) continue
-    // A settings namespace is in retain mode, which WIP does not delete.
+    // Flipped to full first: WIP deletes only a namespace in full mode, and
+    // older runs also left a settings namespace in retain mode.
     await wipFetch('PUT', `/api/registry/namespaces/${n.prefix}`, { deletion_mode: 'full', confirm_enable_deletion: true })
     await wipFetch('DELETE', `/api/registry/namespaces/${n.prefix}?confirm=true`)
   }

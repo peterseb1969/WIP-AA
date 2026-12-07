@@ -1,4 +1,3 @@
-import Anthropic from '@anthropic-ai/sdk'
 import { requireTarget } from './lib/ai-settings.js'
 
 // ── Types ────────────────────────────────────────────────
@@ -191,34 +190,41 @@ export async function extractEntities(
   termEnums?: { roles?: string[], locationTypes?: string[] },
 ): Promise<ExtractedEntities> {
   // The model Settings assigns to the import's extraction (lib/ai-settings.ts).
-  const { client, model } = await requireTarget('IMPORT_EXTRACT')
+  const { provider, model } = await requireTarget('IMPORT_EXTRACT')
 
-  const response = await client.messages.create({
-    model,
-    max_tokens: 2048,
+  const answer = await provider.complete({
     system: buildExtractPrompt(
       termEnums?.roles || ['PROTAGONIST', 'ANTAGONIST', 'SUPPORTING', 'MINOR', 'MENTIONED'],
       termEnums?.locationTypes || ['CITY', 'TOWN', 'BUILDING', 'ROOM', 'OUTDOOR', 'VEHICLE', 'REALM', 'VIRTUAL', 'OTHER'],
     ),
-    messages: [
-      {
-        role: 'user',
-        content: `Chapter: "${chapterTitle}"\n\n${chapterText}`,
-      },
-    ],
+    messages: [{ role: 'user', content: `Chapter: "${chapterTitle}"\n\n${chapterText}` }],
+    tools: [],
   })
+  return parseExtraction(answer.text, answer.truncated, model)
+}
 
-  const text = response.content
-    .filter((b): b is Anthropic.TextBlock => b.type === 'text')
-    .map(b => b.text)
-    .join('')
-
+/**
+ * The model's answer as extracted entities. A cut-off answer or one that is
+ * not JSON throws with the reason: returned as empty lists it would look as
+ * if the chapter held no characters, places or threads.
+ */
+export function parseExtraction(text: string, truncated: boolean | undefined, model: string): ExtractedEntities {
+  if (truncated) throw new Error(`the answer from ${model} was cut off at its length limit, so it is incomplete`)
+  // Strip any markdown code fences the model might add
+  const cleaned = text.replace(/^```(?:json)?\s*\n?/m, '').replace(/\n?```\s*$/m, '')
+  let data: unknown
   try {
-    // Strip any markdown code fences the model might add
-    const cleaned = text.replace(/^```(?:json)?\s*\n?/m, '').replace(/\n?```\s*$/m, '')
-    return JSON.parse(cleaned)
+    data = JSON.parse(cleaned)
   } catch {
     console.error('Failed to parse extraction response:', text)
-    return { characters: [], locations: [], plotThreads: [], summary: '' }
+    throw new Error(`the answer from ${model} is not valid JSON`)
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error(`the answer from ${model} is not a JSON object`)
+  const d = data as Partial<ExtractedEntities>
+  return {
+    characters: Array.isArray(d.characters) ? d.characters : [],
+    locations: Array.isArray(d.locations) ? d.locations : [],
+    plotThreads: Array.isArray(d.plotThreads) ? d.plotThreads : [],
+    summary: typeof d.summary === 'string' ? d.summary : '',
   }
 }

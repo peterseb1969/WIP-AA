@@ -63,8 +63,8 @@ const LEGACY_BOOTSTRAP_RECORD_VALUE = 'BOOTSTRAP_RECORD'
 
 /**
  * What kind of namespace a bootstrap sets up: its seed directory, the record
- * that marks it finished, and the settings a create sends. The app owns two
- * kinds (DESIGN.md): books, and its settings namespace.
+ * that marks it finished, and the settings a create sends. The app sets up
+ * one kind, books; its AI settings are a file (server/lib/ai-settings.ts).
  */
 export interface BootstrapKind {
   seedDir: string
@@ -92,19 +92,6 @@ export const BOOK: BootstrapKind = {
     `this app may only create a book whose name is reserved for the app's API key, with deletion mode full. ` +
     `If wip-deploy installed the app: wip-deploy app-namespace add wip-aa ${ns} --setting deletion_mode=full. ` +
     `If the key was made in the console: widen the app's key to '${ns}' with a reservation (deletion_mode full).`,
-}
-
-// The app's AI settings (server/lib/ai-settings.ts): never a book, so its own
-// seeds and its own record.
-export const SETTINGS: BootstrapKind = {
-  seedDir: join(SEED_DIR, 'settings'),
-  recordValue: 'AA_SETTINGS_BOOTSTRAP_RECORD',
-  legacyRecordValues: [],
-  description: 'AuthorAssist app settings (bootstrap created)',
-  reserveHint: (ns) =>
-    `this app may only create its settings namespace once it is reserved for the app's API key. ` +
-    `If wip-deploy installed the app: wip-deploy app-namespace add wip-aa ${ns}. ` +
-    `If the key was made in the console: widen the app's key to '${ns}' with a reservation.`,
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

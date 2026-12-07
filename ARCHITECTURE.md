@@ -81,7 +81,7 @@ server/
 ├── config.routes.ts          Runtime Anthropic key; AI models (/server-api/config/ai: state, setup, save, model list, Test, typed keys)
 ├── demo.routes.ts            GET /server-api/demo/status, POST /server-api/demo/load (SSE)
 ├── demo/book.ts              The demo novel as data (loaded by lib/demo-book.ts)
-├── lib/                      ai-settings.ts (providers and the model per use, from SETTINGS_NAMESPACE, env fallback, key rules), books.ts (which namespaces are books, the ?book= check), bootstrap.ts (seed-driven bootstrap, per book), book-space.ts (what a book is: empty? contents, delete all), demo-book.ts (loads the demo into an empty book), anthropic-key.ts, wip-api.ts, sse.ts
+├── lib/                      ai-settings.ts (providers, their API and the model per use, from AI_SETTINGS_FILE, env fallback, key rules), llm.ts + agent-loop.ts (one interface over the Anthropic and OpenAI-compatible APIs, and the Ask bar's tool loop), books.ts (which namespaces are books, the ?book= check), bootstrap.ts (seed-driven bootstrap, per book), book-space.ts (what a book is: empty? contents, delete all), demo-book.ts (loads the demo into an empty book), anthropic-key.ts, wip-api.ts, sse.ts
 ├── seed/                     Terminologies and templates the bootstrap creates
 └── prompts/assistant.md      Optional system prompt supplement for the Ask bar
 

@@ -87,17 +87,12 @@ test('the server refuses a book it does not have', async ({ request }) => {
 // A name the server refuses is not an outage: the form says why before
 // asking, the gate shows the server's reason, and only a real failure to
 // reach the server reads as "WIP is unreachable".
-const settingsNs = process.env.AA_E2E_SETTINGS_NAMESPACE!
-
-test('the book form refuses the platform and settings namespaces, and names both ways to reserve', async ({ page }) => {
+test('the book form refuses the platform namespace, and names both ways to reserve', async ({ page }) => {
   const seen = watch(page)
   await page.goto('/books')
   const name = page.getByLabel('Name of the book')
   await name.fill('wip')
   await expect(page.getByText("'wip' can't be a book: it is the platform's own namespace.")).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Set up the book' })).toBeDisabled()
-  await name.fill(settingsNs)
-  await expect(page.getByText(`'${settingsNs}' can't be a book: it is the app's settings namespace.`)).toBeVisible()
   await expect(page.getByRole('button', { name: 'Set up the book' })).toBeDisabled()
 
   await name.fill('next-novel')
@@ -108,9 +103,9 @@ test('the book form refuses the platform and settings namespaces, and names both
 
 test('opening a refused name shows the reason, not "WIP is unreachable"', async ({ page }) => {
   const seen = watch(page)
-  await page.goto(`/book/${settingsNs}/`)
+  await page.goto('/book/wip/')
   await expect(page.getByRole('alert')).toContainText("This can't be opened as a book")
-  await expect(page.getByRole('alert')).toContainText(`'${settingsNs}' can't be a book: it is the app's settings namespace.`)
+  await expect(page.getByRole('alert')).toContainText("'wip' can't be a book: it is the platform's own namespace.")
   await expect(page.getByText('WIP is unreachable')).toHaveCount(0)
   await expect(page.getByRole('link', { name: 'Choose another book' })).toBeVisible()
   // The refusal is the expected 400 and the browser's console line for it,

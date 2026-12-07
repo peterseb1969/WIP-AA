@@ -1,32 +1,22 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { tmpdir } from 'os'
+import { join } from 'path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// No settings namespace in WIP: every read 404s, so the defaults apply.
-// With registryDown, WIP cannot answer at all (503 registry_unavailable).
-const wip = vi.hoisted(() => ({ registryDown: false }))
-vi.mock('./wip-api.js', () => {
-  class WipHttpError extends Error {
-    constructor(readonly status: number, path: string) { super(`WIP GET ${path}: ${status}`) }
-  }
-  return {
-    WipHttpError,
-    wipGet: async (path: string) => { throw new WipHttpError(wip.registryDown ? 503 : 404, path) },
-    wipPost: async () => { throw new Error('no writes in unit tests') },
-  }
-})
 const anthropic = vi.hoisted(() => ({ key: '' }))
 vi.mock('./anthropic-key.js', () => ({
   anthropicKey: () => anthropic.key,
   getKeyStatus: () => ({ configured: !!anthropic.key, source: anthropic.key ? 'env' : 'none', last4: anthropic.key ? anthropic.key.slice(-4) : null, persistable: false }),
 }))
 
-const { checkSettings, defaultSettings, forgetSettings, loadSettings, providerKey, saveSettings, setTypedKey, targetFor } = await import('./ai-settings')
+const { checkSettings, defaultSettings, forgetSettings, loadSettings, providerFor, providerKey, saveSettings, setTypedKey, targetFor } = await import('./ai-settings')
 
 const omlx = { provider_id: 'omlx', label: 'oMLX', base_url: 'http://host.containers.internal:8092' }
 const claude = { provider_id: 'claude', label: 'Claude', base_url: 'https://api.anthropic.com', key_env: 'ANTHROPIC_API_KEY' }
 
 beforeEach(() => {
   anthropic.key = ''
-  wip.registryDown = false
+  delete process.env.AI_SETTINGS_FILE
   forgetSettings()
   delete process.env.CLAUDE_MODEL
   delete process.env.ANALYSE_MODEL
@@ -113,27 +103,75 @@ describe('without stored settings', () => {
     anthropic.key = 'sk-ant-xyz'
     const t = await targetFor('ANALYSE')
     expect('unavailable' in t).toBe(false)
-    if (!('unavailable' in t)) expect(t.provider.provider_id).toBe('claude')
+    if (!('unavailable' in t)) expect(t.config.provider_id).toBe('claude')
   })
 })
 
-describe('while WIP cannot answer', () => {
-  // Only a 404 means "not set up". A 503 says nothing about the settings, so
-  // it must surface, not pass for an empty settings namespace.
-  it('reports the error instead of passing the defaults off as the stored settings', async () => {
-    wip.registryDown = true
+describe('the settings file', () => {
+  let dir = ''
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'aa-ai-settings-')) })
+  afterEach(() => { rmSync(dir, { recursive: true, force: true }) })
+  const local = { provider_id: 'local', label: 'Local Qwen', base_url: 'http://host.containers.internal:8092/v1/', api: 'openai-compatible' as const }
+  const mine = { providers: [claude, local], assignments: [{ use: 'IMPORT_EXTRACT' as const, provider_id: 'local', model: ' Qwen4 ' }] }
+
+  it('is written on save, versioned, and read back', async () => {
+    process.env.AI_SETTINGS_FILE = join(dir, 'nested', 'ai-settings.json')
+    expect((await loadSettings()).source).toBe('default')
+    const first = await saveSettings(mine)
+    expect(first).toMatchObject({ source: 'file', persistable: true, version: 1 })
+    const second = await saveSettings(mine)
+    expect(second.version).toBe(2)
+    const onDisk = JSON.parse(readFileSync(process.env.AI_SETTINGS_FILE, 'utf-8'))
+    // Cleaned on the way in: no trailing slash, trimmed model, api always written.
+    expect(onDisk.providers[1]).toEqual({ provider_id: 'local', label: 'Local Qwen', base_url: 'http://host.containers.internal:8092/v1', api: 'openai-compatible' })
+    expect(onDisk.providers[0].api).toBe('anthropic')
+    expect(onDisk.assignments).toEqual([{ use: 'IMPORT_EXTRACT', provider_id: 'local', model: 'Qwen4' }])
+    // No key ever goes into the file.
+    expect(JSON.stringify(onDisk)).not.toMatch(/secret|sk-ant/)
+  })
+
+  it('without AI_SETTINGS_FILE, a save lasts until restart and says so', async () => {
+    const saved = await saveSettings(mine)
+    expect(saved).toMatchObject({ source: 'memory', persistable: false, version: 1 })
+    forgetSettings()
+    expect((await loadSettings()).source).toBe('default')
+  })
+
+  it('an unreadable file runs on the defaults and says why', async () => {
+    process.env.AI_SETTINGS_FILE = join(dir, 'ai-settings.json')
+    writeFileSync(process.env.AI_SETTINGS_FILE, '{ not json')
     const s = await loadSettings()
     expect(s.source).toBe('default')
-    expect(s.error).toMatch(/503/)
+    expect(s.error).toMatch(/is not valid settings/)
   })
 
-  it('refuses a save with WIP\'s reason, not "not set up yet"', async () => {
-    wip.registryDown = true
-    await expect(saveSettings(defaultSettings())).rejects.toThrow(/503/)
+  it('reads a provider without api as anthropic, as every provider was before', async () => {
+    process.env.AI_SETTINGS_FILE = join(dir, 'ai-settings.json')
+    writeFileSync(process.env.AI_SETTINGS_FILE, JSON.stringify({ version: 3, providers: [omlx], assignments: [{ use: 'ASK', provider_id: 'omlx', model: 'm' }] }))
+    const t = await targetFor('ASK')
+    expect('unavailable' in t ? t.unavailable : t.provider.name).toBe('anthropic')
+  })
+})
+
+describe('the two APIs', () => {
+  it('each provider gets its own adapter', () => {
+    expect(providerFor(claude, 'm').name).toBe('anthropic')
+    expect(providerFor({ ...omlx, api: 'openai-compatible' }, 'm').name).toBe('openai-compatible')
   })
 
-  it('still says "not set up yet" when the template is missing (404)', async () => {
-    await expect(saveSettings(defaultSettings())).rejects.toThrow(/not set up yet/)
-    expect((await loadSettings()).error).toBeUndefined()
+  it('refuses an unknown API, and the Anthropic key over the OpenAI API', () => {
+    const problems = checkSettings({
+      providers: [{ ...omlx, api: 'gemini' as never }, { ...claude, provider_id: 'claude2', api: 'openai-compatible' }],
+      assignments: [],
+    }).join(' | ')
+    expect(problems).toMatch(/the API must be anthropic or openai-compatible/)
+    expect(problems).toMatch(/ANTHROPIC_API_KEY is only sent to api.anthropic.com, over the Anthropic API/)
+  })
+
+  it('checks what the settings template used to: ID, name, address', () => {
+    const problems = checkSettings({ providers: [{ provider_id: 'Bad ID', label: ' ', base_url: 'ftp://x' }], assignments: [] }).join(' | ')
+    expect(problems).toMatch(/the ID must start with a lowercase letter/)
+    expect(problems).toMatch(/a name is required/)
+    expect(problems).toMatch(/the address must start with http/)
   })
 })

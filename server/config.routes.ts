@@ -6,9 +6,8 @@
  *   POST /server-api/config/anthropic-key  → { key, persist? }, validated then set
  *
  * AI models (DESIGN.md "AI models: providers and their uses", lib/ai-settings.ts):
- *   GET  /server-api/config/ai         → settings in effect, the settings namespace's state, key states
- *   POST /server-api/config/ai/setup   → bootstrap the settings namespace, store the defaults
- *   PUT  /server-api/config/ai         → { providers, assignments }: store a new version
+ *   GET  /server-api/config/ai         → settings in effect, where they are kept, key states
+ *   PUT  /server-api/config/ai         → { providers, assignments }: store a new version (AI_SETTINGS_FILE)
  *   POST /server-api/config/ai/models  → { provider }: the provider's model list
  *   POST /server-api/config/ai/test    → { provider, model, tools? }: one small request
  *   POST /server-api/config/ai/key     → { provider_id, key }: a typed key for a stored provider
@@ -23,10 +22,9 @@ import { Router } from 'express'
 import { getKeyStatus, validateKey, setKey } from './lib/anthropic-key.js'
 import { agentSettled, isAgentReady, startAgent } from './agent.js'
 import {
-  AI_USES, defaultSettings, forgetSettings, keyState, listModels, loadSettings, saveSettings,
-  setTypedKey, settingsNamespace, testModel, type AiProvider, type AiSettings,
+  AI_APIS, AI_USES, apiOf, keyState, listModels, loadSettings, saveSettings,
+  setTypedKey, testModel, type AiProvider, type AiSettings,
 } from './lib/ai-settings.js'
-import { checkStatusDetail, runBootstrap, SETTINGS } from './lib/bootstrap.js'
 
 const router = Router()
 
@@ -70,14 +68,14 @@ router.post('/config/anthropic-key', async (req, res) => {
 
 async function aiState() {
   const settings = await loadSettings()
-  const setup = await checkStatusDetail(settingsNamespace(), SETTINGS).catch(() => ({ status: 'wip_unreachable' as const }))
   return {
-    namespace: settingsNamespace(),
-    setup: setup.status,
     source: settings.source,
     version: settings.version ?? null,
+    savedAt: settings.saved_at ?? null,
+    persistable: settings.persistable,
     error: settings.error ?? null,
     uses: AI_USES,
+    apis: AI_APIS,
     providers: settings.providers.map((p) => ({ ...p, key: keyState(p) })),
     assignments: settings.assignments,
     agentReady: isAgentReady(),
@@ -86,18 +84,6 @@ async function aiState() {
 
 router.get('/config/ai', async (_req, res) => {
   res.json(await aiState())
-})
-
-router.post('/config/ai/setup', async (_req, res) => {
-  try {
-    await runBootstrap(settingsNamespace(), () => {}, SETTINGS)
-    // Start from what the app did before settings existed.
-    await saveSettings(defaultSettings())
-    res.json(await aiState())
-  } catch (err) {
-    forgetSettings()
-    res.status(400).json({ error: (err as Error).message })
-  }
 })
 
 router.put('/config/ai', async (req, res) => {
@@ -122,7 +108,7 @@ router.put('/config/ai', async (req, res) => {
 async function providerForTrial(sent: AiProvider | undefined): Promise<AiProvider | string> {
   if (!sent || typeof sent.base_url !== 'string' || !/^https?:\/\/\S+$/.test(sent.base_url)) return 'a provider with a base URL (http or https) is required'
   const stored = (await loadSettings()).providers.find((p) => p.provider_id === sent.provider_id)
-  const same = stored && stored.base_url === sent.base_url.replace(/\/+$/, '') && (stored.key_env ?? '') === (sent.key_env ?? '')
+  const same = stored && stored.base_url === sent.base_url.replace(/\/+$/, '') && (stored.key_env ?? '') === (sent.key_env ?? '') && apiOf(stored) === apiOf(sent)
   if (same) return stored
   const { key_env: _dropped, ...withoutKey } = sent
   return withoutKey

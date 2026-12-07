@@ -61,8 +61,8 @@ describe('book names', () => {
     for (const ok of ['aa', 'book-2', 'my-novel', 'a']) expect(isValidBookName(ok)).toBe(true)
   })
 
-  it('refuses everything else, the platform namespace and the settings namespace', () => {
-    for (const bad of ['', 'wip', 'aa-settings', 'Book', '2nd', '-x', 'a_b', 'a/b', 'a b', 'x'.repeat(64), undefined, ['aa'], 7]) {
+  it('refuses everything else and the platform namespace', () => {
+    for (const bad of ['', 'wip', 'Book', '2nd', '-x', 'a_b', 'a/b', 'a b', 'x'.repeat(64), undefined, ['aa'], 7]) {
       expect(isValidBookName(bad)).toBe(false)
     }
   })
@@ -73,7 +73,6 @@ describe('why a name is refused', () => {
     expect(bookNameProblem(undefined)).toBe('A book name is required (?book=).')
     expect(bookNameProblem('Book')).toMatch(/use lowercase letters, digits and hyphens/)
     expect(bookNameProblem('wip')).toBe("'wip' can't be a book: it is the platform's own namespace.")
-    expect(bookNameProblem('aa-settings')).toBe("'aa-settings' can't be a book: it is the app's settings namespace.")
     expect(bookNameProblem('my-novel')).toBeNull()
   })
 })
@@ -115,9 +114,9 @@ describe('requireBook', () => {
   })
 
   it('answers 400 with the reason', async () => {
-    const { res } = await call('aa-settings')
+    const { res } = await call('wip')
     expect(res.statusCode).toBe(400)
-    expect(res.body).toEqual({ error: 'invalid_book', message: "'aa-settings' can't be a book: it is the app's settings namespace." })
+    expect(res.body).toEqual({ error: 'invalid_book', message: "'wip' can't be a book: it is the platform's own namespace." })
   })
 
   it('answers 400 for a missing or malformed name', async () => {

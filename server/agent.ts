@@ -2,7 +2,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import Anthropic from '@anthropic-ai/sdk'
+import { runAgentLoop } from './lib/agent-loop.js'
+import type { Message, ToolSpec } from './lib/llm.js'
 import { readFileSync } from 'fs'
 import { requireTarget } from './lib/ai-settings.js'
 import { backoffMs, errorStatus, retryDecision } from './lib/agent-retry.js'
@@ -14,7 +15,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 // ---------- Configuration ----------
 
 let mcpClient: Client | null = null
-let mcpTools: Anthropic.Tool[] = []
+let mcpTools: ToolSpec[] = []
 let systemPrompt = ''
 
 // Where the background connection stands (startAgent). `mcpClient` is set only
@@ -68,7 +69,8 @@ const ALLOWED_TOOLS = new Set([
 // ---------- Session management ----------
 
 interface Session {
-  messages: Anthropic.MessageParam[]
+  /** Neutral messages (lib/llm.ts), so a session survives a change of provider in Settings. */
+  messages: Message[]
   lastAccess: number
   /** The book the conversation is about; a session never moves to another. */
   book: string
@@ -203,7 +205,7 @@ async function connectAgent() {
     .map(t => ({
       name: t.name,
       description: t.description || '',
-      input_schema: t.inputSchema as Anthropic.Tool['input_schema'],
+      parameters: t.inputSchema as Record<string, unknown>,
     }))
   console.log(`✓ ${tools.length} tools available (filtered from ${toolsResult.tools.length})`)
 
@@ -263,78 +265,23 @@ export async function ask(
 
   const e = env()
   // The provider and model Settings assign to the Ask bar.
-  const { client: anthropic, model } = await requireTarget('ASK')
-  let totalToolCalls = 0
-
-  for (let turn = 0; turn < e.MAX_TURNS; turn++) {
-    const response = await anthropic.messages.create({
-      model,
-      max_tokens: 4096,
-      system: `${systemPrompt}\n\nThe writer's current book is the WIP namespace '${book}'; every tool call is scoped to it.`,
-      tools: mcpTools,
-      messages: session.messages,
-    })
-
-    if (response.stop_reason === 'end_turn' || response.stop_reason !== 'tool_use') {
-      // Extract text from response
-      const answer = response.content
-        .filter((b): b is Anthropic.TextBlock => b.type === 'text')
-        .map(b => b.text)
-        .join('\n')
-
-      session.messages.push({ role: 'assistant', content: response.content })
-      return { answer, toolCalls: totalToolCalls, sessionId: id }
-    }
-
-    // Handle tool calls
-    const toolResults: Anthropic.ToolResultBlockParam[] = []
-
-    for (const block of response.content) {
-      if (block.type !== 'tool_use') continue
-      totalToolCalls++
-
-      const args = block.input as Record<string, unknown>
-
+  const { provider } = await requireTarget('ASK')
+  const { answer, toolCalls } = await runAgentLoop({
+    provider,
+    system: `${systemPrompt}\n\nThe writer's current book is the WIP namespace '${book}'; every tool call is scoped to it.`,
+    tools: mcpTools,
+    history: session.messages,
+    maxTurns: e.MAX_TURNS,
+    callTool: async (name, args) => {
       // Force the request's book into every tool that takes a namespace
-      if ('namespace' in (args || {})) {
-        args.namespace = book
-      } else if (args && !('namespace' in args)) {
-        // Only inject if the tool likely accepts namespace
-        const toolDef = mcpTools.find(t => t.name === block.name)
-        const props = (toolDef?.input_schema as any)?.properties || {}
-        if ('namespace' in props) {
-          args.namespace = book
-        }
+      const props = (mcpTools.find((t) => t.name === name)?.parameters as { properties?: Record<string, unknown> } | undefined)?.properties ?? {}
+      if ('namespace' in args || 'namespace' in props) args.namespace = book
+      const result = await mcpClient!.callTool({ name, arguments: args })
+      return {
+        content: typeof result.content === 'string' ? result.content : JSON.stringify(result.content),
+        isError: result.isError === true,
       }
-
-      try {
-        const result = await mcpClient!.callTool({ name: block.name, arguments: args })
-        toolResults.push({
-          type: 'tool_result',
-          tool_use_id: block.id,
-          content: typeof result.content === 'string'
-            ? result.content
-            : JSON.stringify(result.content),
-          is_error: result.isError === true,
-        })
-      } catch (err: any) {
-        toolResults.push({
-          type: 'tool_result',
-          tool_use_id: block.id,
-          content: `Tool error: ${err.message}`,
-          is_error: true,
-        })
-      }
-    }
-
-    // Feed tool results back
-    session.messages.push({ role: 'assistant', content: response.content })
-    session.messages.push({ role: 'user', content: toolResults })
-  }
-
-  return {
-    answer: 'Reached maximum number of tool-call turns. Try a more specific question.',
-    toolCalls: totalToolCalls,
-    sessionId: id,
-  }
+    },
+  })
+  return { answer, toolCalls, sessionId: id }
 }

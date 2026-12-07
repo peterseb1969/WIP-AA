@@ -22,8 +22,9 @@ process.env.AA_E2E_NAMESPACE ??= `aa-e2e-${Date.now()}`
 // book, which would wipe the other specs' fixtures, and the demo book is only
 // offered in an empty book.
 process.env.AA_E2E_IMPORT_NAMESPACE ??= `${process.env.AA_E2E_NAMESPACE}-import`
-// The app's AI settings (ai-settings.spec.ts) get their own namespace too.
-process.env.AA_E2E_SETTINGS_NAMESPACE ??= `${process.env.AA_E2E_NAMESPACE}-settings`
+// Each app instance keeps its AI settings (ai-settings.spec.ts) in a file of
+// its own, new for every run; teardown removes them.
+process.env.AA_E2E_AI_SETTINGS_FILE ??= `${process.cwd()}/test-results/e2e-settings/${process.env.AA_E2E_NAMESPACE}.json`
 // The local install uses a self-signed certificate (fixture calls from the tests).
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'
 
@@ -39,7 +40,7 @@ const appInstance = (namespace: string, port: number, vitePort: number) => ({
   timeout: 60_000,
   env: {
     WIP_NAMESPACE: namespace,
-    SETTINGS_NAMESPACE: process.env.AA_E2E_SETTINGS_NAMESPACE!,
+    AI_SETTINGS_FILE: namespace === process.env.AA_E2E_NAMESPACE ? process.env.AA_E2E_AI_SETTINGS_FILE! : process.env.AA_E2E_AI_SETTINGS_FILE!.replace(/\.json$/, '-import.json'),
     PORT: String(port),
     VITE_PORT: String(vitePort),
     WIP_BASE_URL: process.env.WIP_BASE_URL!,

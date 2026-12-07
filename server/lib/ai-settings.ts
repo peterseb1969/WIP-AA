@@ -2,35 +2,49 @@
  * Which AI provider and model serve each use (DESIGN.md "AI models:
  * providers and their uses").
  *
- * The settings are one AA_AI_SETTINGS document in the app's settings
- * namespace (SETTINGS_NAMESPACE, default `aa-settings`). While that namespace
- * is not set up, or WIP cannot be read, every use runs on the built-in
- * defaults: the Claude provider, CLAUDE_MODEL (ANALYSE_MODEL / IMPORT_MODEL),
- * the Anthropic key as before. Every provider speaks the Anthropic Messages
- * API, so one client serves them all.
+ * The settings are a JSON file, AI_SETTINGS_FILE, on the app's writable
+ * volume (deployed: /data). Without that variable a change made in Settings
+ * lasts until the next restart. While nothing is stored, or the file cannot
+ * be read, every use runs on the built-in defaults: the Claude provider,
+ * CLAUDE_MODEL (ANALYSE_MODEL / IMPORT_MODEL), the Anthropic key as before.
  *
- * Keys never enter WIP. A provider's key is, in order: one typed into the
- * Settings page (kept in AI_KEYS_DIR/<provider_id> when that mount is set,
- * else until restart), then the environment variable its `key_env` names.
- * The built-in Claude provider keeps the Anthropic key's own resolution
- * (lib/anthropic-key.ts).
+ * A provider speaks one of two APIs: `anthropic` (the Messages API: Claude,
+ * or a local server offering it, such as oMLX) or `openai-compatible` (chat
+ * completions: oMLX, LM Studio, Ollama, vLLM, hosted services). A provider
+ * without `api` is `anthropic`, as every provider was before. The calls go
+ * through one interface (lib/llm.ts).
+ *
+ * Keys never go into the settings file. A provider's key is, in order: one
+ * typed into the Settings page (kept in AI_KEYS_DIR/<provider_id> when that
+ * mount is set, else until restart), then the environment variable its
+ * `key_env` names. The built-in Claude provider keeps the Anthropic key's
+ * own resolution (lib/anthropic-key.ts).
  */
 import Anthropic from '@anthropic-ai/sdk'
-import { mkdirSync, readFileSync, writeFileSync } from 'fs'
-import { join } from 'path'
+import OpenAI from 'openai'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs'
+import { dirname, join } from 'path'
 import { anthropicKey, getKeyStatus as anthropicKeyStatus } from './anthropic-key.js'
-import { wipGet, wipPost, WipHttpError } from './wip-api.js'
+import { anthropicProvider, openAICompatibleProvider, type Provider } from './llm.js'
 
 export type AiUse = 'ASK' | 'ANALYSE' | 'IMPORT_EXTRACT'
 export const AI_USES: AiUse[] = ['ASK', 'ANALYSE', 'IMPORT_EXTRACT']
 
+export type AiApi = 'anthropic' | 'openai-compatible'
+export const AI_APIS: AiApi[] = ['anthropic', 'openai-compatible']
+
 export interface AiProvider {
   provider_id: string
   label: string
+  /** The API's base address: Anthropic's without /v1 (https://api.anthropic.com), an OpenAI-compatible one with it (http://…:8092/v1). */
   base_url: string
+  /** Absent: anthropic. */
+  api?: AiApi
   /** Name of the environment variable holding the key; absent: no key needed. */
   key_env?: string
 }
+
+export const apiOf = (p: AiProvider): AiApi => p.api ?? 'anthropic'
 
 export interface AiAssignment {
   use: AiUse
@@ -43,8 +57,6 @@ export interface AiSettings {
   assignments: AiAssignment[]
 }
 
-export const settingsNamespace = (): string => process.env.SETTINGS_NAMESPACE || 'aa-settings'
-
 const DEFAULT_MODEL = 'claude-haiku-4-5-20251001'
 const CLAUDE_ID = 'claude'
 
@@ -52,7 +64,7 @@ const CLAUDE_ID = 'claude'
 export function defaultSettings(): AiSettings {
   const claude = process.env.CLAUDE_MODEL || DEFAULT_MODEL
   return {
-    providers: [{ provider_id: CLAUDE_ID, label: 'Claude (Anthropic)', base_url: 'https://api.anthropic.com', key_env: 'ANTHROPIC_API_KEY' }],
+    providers: [{ provider_id: CLAUDE_ID, label: 'Claude (Anthropic)', base_url: 'https://api.anthropic.com', api: 'anthropic', key_env: 'ANTHROPIC_API_KEY' }],
     assignments: [
       { use: 'ASK', provider_id: CLAUDE_ID, model: claude },
       { use: 'ANALYSE', provider_id: CLAUDE_ID, model: process.env.ANALYSE_MODEL || claude },
@@ -61,92 +73,100 @@ export function defaultSettings(): AiSettings {
   }
 }
 
-// ---------- Reading and writing the settings document ----------
+// ---------- Reading and writing the settings file ----------
 
 export interface LoadedSettings extends AiSettings {
-  /** 'wip': the stored document; 'default': none stored (or unreadable). */
-  source: 'wip' | 'default'
-  documentId?: string
+  /** 'file': AI_SETTINGS_FILE; 'memory': saved without a file, until restart; 'default': nothing stored (or unreadable). */
+  source: 'file' | 'memory' | 'default'
+  /** Counts the saves, starting at 1. */
   version?: number
-  /** Why the defaults are in effect, when WIP could not be read. */
+  saved_at?: string
+  /** Whether a save survives a restart (AI_SETTINGS_FILE set). */
+  persistable: boolean
+  /** Why the defaults are in effect, when the file could not be read. */
   error?: string
 }
 
-const CACHE_MS = 10_000
-let cache: { at: number; value: LoadedSettings } | null = null
+interface StoredSettings extends AiSettings {
+  version: number
+  saved_at: string
+}
 
+const settingsFile = (): string | undefined => process.env.AI_SETTINGS_FILE || undefined
+
+// Saved while AI_SETTINGS_FILE is unset: kept until the next restart.
+let inMemory: StoredSettings | null = null
+
+/** Forget settings saved without a file (tests). */
 export function forgetSettings(): void {
-  cache = null
+  inMemory = null
 }
 
-async function settingsTemplate(): Promise<{ template_id: string; version: number } | null> {
+function readStored(): { stored: StoredSettings | null; error?: string } {
+  const f = settingsFile()
+  if (!f) return { stored: inMemory }
+  let text: string
   try {
-    return (await wipGet(`/api/template-store/templates/by-value/AA_AI_SETTINGS?namespace=${settingsNamespace()}`)) as { template_id: string; version: number }
+    text = readFileSync(f, 'utf-8')
   } catch (err) {
-    // Only a 404 says the settings are not set up (the defaults then apply).
-    // Anything else, such as 503 while the Registry is down, is no answer
-    // about them: thrown, so a read reports it and a save gives WIP's reason.
-    if (err instanceof WipHttpError && err.status === 404) return null
-    throw err
+    // No file yet is the normal start: nothing stored.
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { stored: null }
+    return { stored: null, error: `cannot read ${f}: ${(err as Error).message}` }
+  }
+  try {
+    const data = JSON.parse(text) as Partial<StoredSettings>
+    if (!Array.isArray(data.providers) || !Array.isArray(data.assignments)) throw new Error('providers and assignments are missing')
+    return { stored: { version: data.version ?? 1, saved_at: data.saved_at ?? '', providers: data.providers, assignments: data.assignments } }
+  } catch (err) {
+    return { stored: null, error: `${f} is not valid settings: ${(err as Error).message}` }
   }
 }
 
-/** The settings in effect, from WIP when stored, else the defaults. Cached briefly. */
+/** The settings in effect: the stored ones, else the defaults. */
 export async function loadSettings(): Promise<LoadedSettings> {
-  if (cache && Date.now() - cache.at < CACHE_MS) return cache.value
-  let value: LoadedSettings
-  try {
-    const tpl = await settingsTemplate()
-    const docs = tpl
-      ? (await wipGet(
-          `/api/document-store/documents?namespace=${settingsNamespace()}&template_id=${tpl.template_id}&status=active&page_size=1`,
-        )) as { items?: Array<{ document_id: string; version: number; data: Partial<AiSettings> }> }
-      : { items: [] }
-    const doc = docs.items?.[0]
-    value = doc
-      ? {
-          source: 'wip',
-          documentId: doc.document_id,
-          version: doc.version,
-          providers: doc.data.providers ?? [],
-          assignments: (doc.data.assignments ?? []).map((a) => ({ ...a, use: termValue(a.use) as AiUse })),
-        }
-      : { source: 'default', ...defaultSettings() }
-  } catch (err) {
-    value = { source: 'default', ...defaultSettings(), error: (err as Error).message }
+  const persistable = !!settingsFile()
+  const { stored, error } = readStored()
+  if (!stored) return { source: 'default', persistable, ...defaultSettings(), ...(error ? { error } : {}) }
+  return {
+    source: persistable ? 'file' : 'memory',
+    persistable,
+    version: stored.version,
+    saved_at: stored.saved_at,
+    providers: stored.providers,
+    assignments: stored.assignments,
   }
-  cache = { at: Date.now(), value }
-  return value
-}
-
-// A term field may come back as its value or as a resolved object.
-function termValue(v: unknown): string {
-  if (v && typeof v === 'object' && 'value' in v) return String((v as { value: unknown }).value)
-  return String(v)
 }
 
 // A provider may name only these variables for its key, so the settings can
 // never send another server secret (WIP_API_KEY, …) to a provider's URL. The
-// template's pattern says the same. The Anthropic key goes to Anthropic only.
+// Anthropic key goes to Anthropic only.
 const KEY_ENV = /^(ANTHROPIC_API_KEY|AI_KEY_[A-Z0-9_]{1,56})$/
+const PROVIDER_ID = /^[a-z][a-z0-9-]{0,39}$/
+const BASE_URL = /^https?:\/\/\S+$/
 const ANTHROPIC_HOST = 'api.anthropic.com'
 
 function hostOf(url: string): string {
   try { return new URL(url).host } catch { return '' }
 }
 
-/** Problems that make a settings payload unusable, before WIP validates it. */
+/** Problems that make a settings payload unusable; a save refuses them all. */
 export function checkSettings(s: AiSettings): string[] {
   const problems: string[] = []
   const ids = new Set<string>()
   for (const p of s.providers) {
-    if (p.key_env && !KEY_ENV.test(p.key_env)) problems.push(`provider '${p.provider_id}': the key variable must be ANTHROPIC_API_KEY or start with AI_KEY_`)
-    if (p.key_env === 'ANTHROPIC_API_KEY' && hostOf(p.base_url) !== ANTHROPIC_HOST) problems.push(`provider '${p.provider_id}': ANTHROPIC_API_KEY is only sent to ${ANTHROPIC_HOST}`)
-    if (ids.has(p.provider_id)) problems.push(`provider '${p.provider_id}' is listed twice`)
+    const name = `provider '${p.provider_id}'`
+    if (!PROVIDER_ID.test(p.provider_id ?? '')) problems.push(`${name}: the ID must start with a lowercase letter and hold only lowercase letters, digits and hyphens (at most 40)`)
+    if (!p.label?.trim()) problems.push(`${name}: a name is required`)
+    if (!BASE_URL.test(p.base_url ?? '')) problems.push(`${name}: the address must start with http:// or https://`)
+    if (p.api !== undefined && !AI_APIS.includes(p.api)) problems.push(`${name}: the API must be anthropic or openai-compatible`)
+    if (p.key_env && !KEY_ENV.test(p.key_env)) problems.push(`${name}: the key variable must be ANTHROPIC_API_KEY or start with AI_KEY_`)
+    if (p.key_env === 'ANTHROPIC_API_KEY' && (hostOf(p.base_url) !== ANTHROPIC_HOST || apiOf(p) !== 'anthropic')) problems.push(`${name}: ANTHROPIC_API_KEY is only sent to ${ANTHROPIC_HOST}, over the Anthropic API`)
+    if (ids.has(p.provider_id)) problems.push(`${name} is listed twice`)
     ids.add(p.provider_id)
   }
   const uses = new Set<string>()
   for (const a of s.assignments) {
+    if (!AI_USES.includes(a.use)) problems.push(`'${a.use}' is not a use`)
     if (uses.has(a.use)) problems.push(`use ${a.use} is assigned twice`)
     uses.add(a.use)
     if (!ids.has(a.provider_id)) problems.push(`use ${a.use} names provider '${a.provider_id}', which is not in the list`)
@@ -155,31 +175,35 @@ export function checkSettings(s: AiSettings): string[] {
   return problems
 }
 
-/** Store the settings (a new version of the one document). Throws with WIP's reason. */
+/** Store the settings as the next version: in AI_SETTINGS_FILE when set, else until restart. */
 export async function saveSettings(s: AiSettings): Promise<LoadedSettings> {
   const problems = checkSettings(s)
   if (problems.length) throw new Error(problems.join('; '))
-  const tpl = await settingsTemplate()
-  if (!tpl) throw new Error(`The settings namespace '${settingsNamespace()}' is not set up yet.`)
   const clean = (p: AiProvider): AiProvider => ({
     provider_id: p.provider_id,
-    label: p.label,
+    label: p.label.trim(),
     base_url: p.base_url.replace(/\/+$/, ''),
+    api: apiOf(p),
     ...(p.key_env ? { key_env: p.key_env } : {}),
   })
-  const result = (await wipPost('/api/document-store/documents', [{
-    template_id: tpl.template_id,
-    template_version: tpl.version,
-    namespace: settingsNamespace(),
-    data: {
-      scope: 'app',
-      providers: s.providers.map(clean),
-      assignments: s.assignments.map((a) => ({ use: a.use, provider_id: a.provider_id, model: a.model.trim() })),
-    },
-  }])) as { results?: Array<{ status: string; error?: string }> }
-  const item = result.results?.[0]
-  if (!item || item.status === 'error') throw new Error(item?.error || 'WIP did not store the settings')
-  forgetSettings()
+  const { stored } = readStored()
+  const next: StoredSettings = {
+    version: (stored?.version ?? 0) + 1,
+    saved_at: new Date().toISOString(),
+    providers: s.providers.map(clean),
+    assignments: s.assignments.map((a) => ({ use: a.use, provider_id: a.provider_id, model: a.model.trim() })),
+  }
+  const f = settingsFile()
+  if (f) {
+    // Written beside the file and renamed over it, so a crash mid-write
+    // never leaves half a file behind.
+    mkdirSync(dirname(f), { recursive: true })
+    const tmp = `${f}.${process.pid}.tmp`
+    writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n')
+    renameSync(tmp, f)
+  } else {
+    inMemory = next
+  }
   return loadSettings()
 }
 
@@ -240,19 +264,23 @@ export function setTypedKey(providerId: string, key: string): { persisted: boole
 
 // ---------- Clients ----------
 
-/** An Anthropic client for a provider. A provider without a key gets a placeholder the server ignores. */
-export function clientFor(p: AiProvider): Anthropic {
-  const key = providerKey(p)
-  return new Anthropic({ apiKey: key || 'not-needed', baseURL: p.base_url })
+// A provider without a key gets a placeholder its server ignores.
+const sdkKey = (p: AiProvider) => providerKey(p) || 'not-needed'
+
+/** The model interface for a provider and model: the only place either SDK client is built. */
+export function providerFor(p: AiProvider, model: string): Provider {
+  return apiOf(p) === 'openai-compatible'
+    ? openAICompatibleProvider(new OpenAI({ apiKey: sdkKey(p), baseURL: p.base_url }), model)
+    : anthropicProvider(new Anthropic({ apiKey: sdkKey(p), baseURL: p.base_url }), model)
 }
 
 export interface UseTarget {
-  client: Anthropic
+  provider: Provider
   model: string
-  provider: AiProvider
+  config: AiProvider
 }
 
-/** The client and model for one use, or the reason there is none. */
+/** The provider and model for one use, or the reason there is none. */
 export async function targetFor(use: AiUse): Promise<UseTarget | { unavailable: string }> {
   const s = await loadSettings()
   const a = s.assignments.find((x) => x.use === use)
@@ -262,7 +290,7 @@ export async function targetFor(use: AiUse): Promise<UseTarget | { unavailable: 
   if (p.key_env && !providerKey(p)) {
     return { unavailable: p.provider_id === CLAUDE_ID ? 'No Anthropic API key — set one in Settings.' : `No key for ${p.label} — set ${p.key_env} or enter one in Settings.` }
   }
-  return { client: clientFor(p), model: a.model, provider: p }
+  return { provider: providerFor(p, a.model), model: a.model, config: p }
 }
 
 /** targetFor, throwing the reason instead of returning it. */
@@ -276,7 +304,11 @@ export async function requireTarget(use: AiUse): Promise<UseTarget> {
 
 /** The models a provider offers (its /v1/models), sorted. */
 export async function listModels(p: AiProvider): Promise<string[]> {
-  const page = await clientFor(p).models.list({ limit: 1000 })
+  if (apiOf(p) === 'openai-compatible') {
+    const page = await new OpenAI({ apiKey: sdkKey(p), baseURL: p.base_url }).models.list()
+    return page.data.map((m) => m.id).sort()
+  }
+  const page = await new Anthropic({ apiKey: sdkKey(p), baseURL: p.base_url }).models.list({ limit: 1000 })
   return page.data.map((m) => m.id).sort()
 }
 
@@ -296,19 +328,12 @@ export interface TestResult {
 export async function testModel(p: AiProvider, model: string, tools = false): Promise<TestResult> {
   const started = Date.now()
   try {
-    const res = await clientFor(p).messages.create({
-      model,
-      max_tokens: tools ? 512 : 16,
+    const res = await providerFor(p, model).complete({
+      system: tools ? 'Answer with the tools you are given.' : 'Reply with the single word OK.',
       messages: [{ role: 'user', content: tools ? 'How many chapters does the book have? Use the tool.' : 'Reply with OK.' }],
-      ...(tools ? {
-        tools: [{
-          name: 'count_chapters',
-          description: 'Returns the number of chapters in the book',
-          input_schema: { type: 'object' as const, properties: {} },
-        }],
-      } : {}),
+      tools: tools ? [{ name: 'count_chapters', description: 'Returns the number of chapters in the book', parameters: { type: 'object', properties: {} } }] : [],
     })
-    const toolCall = res.content.some((b) => b.type === 'tool_use')
+    const toolCall = res.toolCalls.length > 0
     return { ok: !tools || toolCall, ms: Date.now() - started, ...(tools ? { toolCall } : {}) }
   } catch (err) {
     return { ok: false, ms: Date.now() - started, error: (err as Error).message }

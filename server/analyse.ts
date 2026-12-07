@@ -1,4 +1,3 @@
-import Anthropic from '@anthropic-ai/sdk'
 import { requireTarget } from './lib/ai-settings.js'
 
 // Prompts are built in the browser from the writer's own prompt library and
@@ -16,16 +15,8 @@ export async function analyse(system: string, user: string): Promise<string> {
     throw new Error(`Prompt too long (${system.length + user.length} characters, limit ${MAX_PROMPT_CHARS})`)
   }
 
-  const { client, model } = await requireTarget('ANALYSE')
-  const response = await client.messages.create({
-    model,
-    max_tokens: 4096,
-    system,
-    messages: [{ role: 'user', content: user }],
-  })
-
-  return response.content
-    .filter((b): b is Anthropic.TextBlock => b.type === 'text')
-    .map((b) => b.text)
-    .join('')
+  const { provider } = await requireTarget('ANALYSE')
+  const answer = await provider.complete({ system, messages: [{ role: 'user', content: user }], tools: [] })
+  // Shown as it is, but a cut-off analysis says so rather than ending mid-sentence.
+  return answer.truncated ? `${answer.text}\n\n[The answer was cut off at the length limit.]` : answer.text
 }

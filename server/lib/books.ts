@@ -14,22 +14,19 @@
 import type { Request, Response, NextFunction } from 'express'
 import { wipGet, WipHttpError } from './wip-api.js'
 import type { BookTarget } from './book-space.js'
-import { settingsNamespace } from './ai-settings.js'
 
 /** A namespace name AA accepts as a book: lowercase, digits, hyphens. */
 const BOOK_NAME = /^[a-z][a-z0-9-]{0,62}$/
 
 /**
  * Why `name` cannot be a book, or null when it can: it must be well formed,
- * and neither the platform's namespace nor the app's settings namespace (a
- * bootstrap there would write the book templates into the settings). The
- * browser applies the same rule (src/lib/books.ts) with these words.
+ * and not the platform's own namespace. The browser applies the same rule
+ * (src/lib/books.ts) with these words.
  */
 export function bookNameProblem(name: unknown): string | null {
   if (typeof name !== 'string' || name === '') return 'A book name is required (?book=).'
   if (!BOOK_NAME.test(name)) return `'${name}' can't be a book: use lowercase letters, digits and hyphens, starting with a letter.`
   if (name === 'wip') return "'wip' can't be a book: it is the platform's own namespace."
-  if (name === settingsNamespace()) return `'${name}' can't be a book: it is the app's settings namespace.`
   return null
 }
 
