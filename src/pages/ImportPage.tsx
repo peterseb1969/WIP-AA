@@ -363,6 +363,7 @@ function EntitiesStep({
   extracting,
   extractProgress,
   extractTotal,
+  extractFailures,
   onBack,
   onNext,
 }: {
@@ -376,6 +377,8 @@ function EntitiesStep({
   extracting: boolean
   extractProgress: number
   extractTotal: number
+  /** Chapters whose extraction failed: they contributed nothing to the lists. */
+  extractFailures: Array<{ title: string; error: string }>
   onBack: () => void
   onNext: () => void
 }) {
@@ -506,6 +509,18 @@ function EntitiesStep({
       <p className="text-sm text-text-muted">
         {t('import.entity_instructions')}
       </p>
+
+      {extractFailures.length > 0 && (
+        <div role="alert" className="flex items-start gap-2 text-sm text-danger bg-danger/5 border border-danger/20 rounded-lg p-3">
+          <AlertTriangle className="w-4 h-4 mt-0.5 flex-shrink-0" />
+          <div>
+            <p className="font-medium">{t('import.extract_failed', { count: extractFailures.length })}</p>
+            <ul className="list-disc pl-5 mt-1">
+              {extractFailures.map((f, i) => <li key={i}><span className="font-medium">{f.title}</span>: {f.error}</li>)}
+            </ul>
+          </div>
+        </div>
+      )}
 
       {/* Tab bar */}
       <div className="flex border-b border-gray-200">
@@ -889,6 +904,7 @@ export default function ImportPage() {
   const [extracting, setExtracting] = useState(false)
   const [extractProgress, setExtractProgress] = useState(0)
   const [extractTotal, setExtractTotal] = useState(0)
+  const [extractFailures, setExtractFailures] = useState<Array<{ title: string; error: string }>>([])
   const [importProgress, setImportProgress] = useState(0)
   const [importTotal, setImportTotal] = useState(0)
   const [importError, setImportError] = useState('')
@@ -945,8 +961,10 @@ export default function ImportPage() {
     const included = chapters.filter(ch => ch.included)
     setExtractTotal(included.length)
     setExtractProgress(0)
+    setExtractFailures([])
     setExtracting(true)
     setStep('entities')
+    const failures: Array<{ title: string; error: string }> = []
 
     const allCharacters: ExtractedCharacter[] = []
     const allLocations: ExtractedLocation[] = []
@@ -990,9 +1008,13 @@ export default function ImportPage() {
           if (data.summary) {
             summaries.set(ch.key, data.summary)
           }
+        } else {
+          // Shown in the review step: a failed chapter adds nothing to the lists.
+          failures.push({ title: ch.title, error: data.error || `HTTP ${res.status}` })
         }
       } catch (err) {
         console.error(`Extract failed for "${ch.title}":`, err)
+        failures.push({ title: ch.title, error: (err as Error).message })
       }
     }
 
@@ -1005,6 +1027,7 @@ export default function ImportPage() {
     setOriginalPlotThreads(allThreads.map(p => ({ ...p })))
     setChapterSummaries(summaries)
     setChapterCharacters(perChapterChars)
+    setExtractFailures(failures)
     setExtracting(false)
   }, [chapters])
 
@@ -1273,6 +1296,7 @@ export default function ImportPage() {
           extracting={extracting}
           extractProgress={extractProgress}
           extractTotal={extractTotal}
+          extractFailures={extractFailures}
           onBack={() => setStep('structure')}
           onNext={() => setStep('confirm')}
         />
