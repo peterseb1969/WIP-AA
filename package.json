@@ -32,6 +32,7 @@
     "i18next": "^26.0.3",
     "jszip": "3.10.2",
     "lucide-react": "^1.7.0",
+    "openai": "^7.71.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-i18next": "^17.0.2",
