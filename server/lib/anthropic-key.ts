@@ -13,7 +13,7 @@
  */
 
 import Anthropic from '@anthropic-ai/sdk'
-import { readFileSync, writeFileSync } from 'fs'
+import { readFileSync, rmSync, writeFileSync } from 'fs'
 
 let runtimeKeyOverride: string | null = null
 
@@ -89,4 +89,14 @@ export function setKey(key: string, persist: boolean): { persisted: boolean } {
     return { persisted: true }
   }
   return { persisted: false }
+}
+
+/**
+ * Forget a key set at runtime or kept in the key file: the ANTHROPIC_API_KEY
+ * variable, if the deployment sets one, applies again.
+ */
+export function clearKey(): void {
+  runtimeKeyOverride = null
+  const f = process.env.ANTHROPIC_API_KEY_FILE
+  if (f) rmSync(f, { force: true })
 }

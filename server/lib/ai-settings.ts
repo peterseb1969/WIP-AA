@@ -14,18 +14,26 @@
  * without `api` is `anthropic`, as every provider was before. The calls go
  * through one interface (lib/llm.ts).
  *
- * Keys never go into the settings file. A provider's key is, in order: one
- * typed into the Settings page (kept in AI_KEYS_DIR/<provider_id> when that
- * mount is set, else until restart), then the environment variable its
- * `key_env` names. The built-in Claude provider keeps the Anthropic key's
- * own resolution (lib/anthropic-key.ts).
+ * Keys never go into the settings file, and the writer never names a key
+ * variable: AA finds a provider's key by the provider's ID. In order:
+ *   1. a key typed into the Settings page (AI_KEYS_DIR/<provider_id> when that
+ *      mount is set, else until restart);
+ *   2. the deployment's keys file, AI_PROVIDER_KEYS_FILE: one `<provider_id>=<key>`
+ *      line per provider, supplied by the operator as a secret;
+ *   3. the environment variable AI_KEY_<PROVIDER_ID> (hyphens as underscores),
+ *      or the AI_KEY_ variable an older settings file names in `key_env`.
+ * A provider on api.anthropic.com over the Anthropic API gets the Anthropic
+ * key instead, with its own resolution (lib/anthropic-key.ts); no other
+ * provider ever gets it. A typed key belongs to the address it was typed for:
+ * saving the provider under another address or API drops it.
  */
 import Anthropic from '@anthropic-ai/sdk'
 import OpenAI from 'openai'
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs'
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
 import { anthropicKey, getKeyStatus as anthropicKeyStatus } from './anthropic-key.js'
 import { anthropicProvider, openAICompatibleProvider, type Provider } from './llm.js'
+import { describeAiError, type AiFailure } from './ai-errors.js'
 
 export type AiUse = 'ASK' | 'ANALYSE' | 'IMPORT_EXTRACT'
 export const AI_USES: AiUse[] = ['ASK', 'ANALYSE', 'IMPORT_EXTRACT']
@@ -40,7 +48,10 @@ export interface AiProvider {
   base_url: string
   /** Absent: anthropic. */
   api?: AiApi
-  /** Name of the environment variable holding the key; absent: no key needed. */
+  /**
+   * Older settings files only: the AI_KEY_ variable holding the key. New
+   * providers leave it out, and AA looks for AI_KEY_<PROVIDER_ID> instead.
+   */
   key_env?: string
 }
 
@@ -64,7 +75,7 @@ const CLAUDE_ID = 'claude'
 export function defaultSettings(): AiSettings {
   const claude = process.env.CLAUDE_MODEL || DEFAULT_MODEL
   return {
-    providers: [{ provider_id: CLAUDE_ID, label: 'Claude (Anthropic)', base_url: 'https://api.anthropic.com', api: 'anthropic', key_env: 'ANTHROPIC_API_KEY' }],
+    providers: [{ provider_id: CLAUDE_ID, label: 'Claude (Anthropic)', base_url: 'https://api.anthropic.com', api: 'anthropic' }],
     assignments: [
       { use: 'ASK', provider_id: CLAUDE_ID, model: claude },
       { use: 'ANALYSE', provider_id: CLAUDE_ID, model: process.env.ANALYSE_MODEL || claude },
@@ -157,7 +168,7 @@ export function checkSettings(s: AiSettings): string[] {
     const name = `provider '${p.provider_id}'`
     if (!PROVIDER_ID.test(p.provider_id ?? '')) problems.push(`${name}: the ID must start with a lowercase letter and hold only lowercase letters, digits and hyphens (at most 40)`)
     if (!p.label?.trim()) problems.push(`${name}: a name is required`)
-    if (!BASE_URL.test(p.base_url ?? '')) problems.push(`${name}: the address must start with http:// or https://`)
+    if (!BASE_URL.test((p.base_url ?? '').trim())) problems.push(`${name}: the address must start with http:// or https://`)
     if (p.api !== undefined && !AI_APIS.includes(p.api)) problems.push(`${name}: the API must be anthropic or openai-compatible`)
     if (p.key_env && !KEY_ENV.test(p.key_env)) problems.push(`${name}: the key variable must be ANTHROPIC_API_KEY or start with AI_KEY_`)
     if (p.key_env === 'ANTHROPIC_API_KEY' && (hostOf(p.base_url) !== ANTHROPIC_HOST || apiOf(p) !== 'anthropic')) problems.push(`${name}: ANTHROPIC_API_KEY is only sent to ${ANTHROPIC_HOST}, over the Anthropic API`)
@@ -175,14 +186,26 @@ export function checkSettings(s: AiSettings): string[] {
   return problems
 }
 
-/** Store the settings as the next version: in AI_SETTINGS_FILE when set, else until restart. */
-export async function saveSettings(s: AiSettings): Promise<LoadedSettings> {
+/**
+ * Store the settings as the next version: in AI_SETTINGS_FILE when set, else
+ * until restart. `keys` holds keys typed with this save, by provider ID; they
+ * are kept as typed keys once the settings are stored. A typed key whose
+ * provider is gone, or now has another address or API, is dropped: a key
+ * belongs to the server it was typed for.
+ */
+export async function saveSettings(s: AiSettings, keys: Record<string, string> = {}): Promise<LoadedSettings> {
   const problems = checkSettings(s)
+  const typed = Object.entries(keys).map(([id, k]) => [id, typeof k === 'string' ? k.trim() : ''] as const).filter(([, k]) => k)
+  for (const [id] of typed) {
+    const p = s.providers.find((x) => x.provider_id === id)
+    if (!p) problems.push(`a key was given for '${id}', which is not in the list`)
+    else if (isAnthropicHosted(p)) problems.push(`provider '${id}': set the Anthropic key in its own field`)
+  }
   if (problems.length) throw new Error(problems.join('; '))
   const clean = (p: AiProvider): AiProvider => ({
     provider_id: p.provider_id,
     label: p.label.trim(),
-    base_url: p.base_url.replace(/\/+$/, ''),
+    base_url: p.base_url.trim().replace(/\/+$/, ''),
     api: apiOf(p),
     ...(p.key_env ? { key_env: p.key_env } : {}),
   })
@@ -204,6 +227,11 @@ export async function saveSettings(s: AiSettings): Promise<LoadedSettings> {
   } else {
     inMemory = next
   }
+  for (const before of stored?.providers ?? []) {
+    const after = next.providers.find((p) => p.provider_id === before.provider_id)
+    if (!after || after.base_url !== before.base_url.replace(/\/+$/, '') || apiOf(after) !== apiOf(before)) removeTypedKey(before.provider_id)
+  }
+  for (const [id, k] of typed) setTypedKey(id, k)
   return loadSettings()
 }
 
@@ -222,34 +250,83 @@ function keyFromFile(providerId: string): string {
   try { return readFileSync(f, 'utf-8').trim() } catch { return '' }
 }
 
+/** Whether a provider is Anthropic itself: the only one that gets the Anthropic key. */
+export const isAnthropicHosted = (p: AiProvider): boolean =>
+  hostOf(p.base_url) === ANTHROPIC_HOST && apiOf(p) === 'anthropic'
+
+/** The environment variable AA reads a provider's key from: an older file's key_env, else AI_KEY_<ID>. */
+export function keyEnvFor(p: AiProvider): string {
+  if (p.key_env && p.key_env !== 'ANTHROPIC_API_KEY' && KEY_ENV.test(p.key_env)) return p.key_env
+  return `AI_KEY_${p.provider_id.toUpperCase().replace(/-/g, '_')}`
+}
+
+/**
+ * The operator's keys, from AI_PROVIDER_KEYS_FILE: `<provider_id>=<key>` per
+ * line; blank lines and lines starting with # are skipped. Read on every
+ * call, so a rotated secret applies without a restart.
+ */
+export function deploymentKeys(): Map<string, string> {
+  const keys = new Map<string, string>()
+  const f = process.env.AI_PROVIDER_KEYS_FILE
+  if (!f) return keys
+  let text = ''
+  try { text = readFileSync(f, 'utf-8') } catch { return keys }
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line || line.startsWith('#')) continue
+    const eq = line.indexOf('=')
+    if (eq < 1) continue
+    const id = line.slice(0, eq).trim()
+    const key = line.slice(eq + 1).trim()
+    if (PROVIDER_ID.test(id) && key) keys.set(id, key)
+  }
+  return keys
+}
+
+export type KeySource = 'settings' | 'deployment' | 'environment' | 'none'
+
+function resolveKey(p: AiProvider): { key: string; source: KeySource } {
+  const typed = typedKeys.get(p.provider_id) || keyFromFile(p.provider_id)
+  if (typed) return { key: typed, source: 'settings' }
+  const deployed = deploymentKeys().get(p.provider_id)
+  if (deployed) return { key: deployed, source: 'deployment' }
+  const env = process.env[keyEnvFor(p)]
+  if (env) return { key: env, source: 'environment' }
+  return { key: '', source: 'none' }
+}
+
 /** The key for a provider, or '' when none is set. */
 export function providerKey(p: AiProvider): string {
-  // No key variable: no key at all, not even one typed for this id earlier.
-  if (!p.key_env || !KEY_ENV.test(p.key_env)) return ''
-  if (p.key_env === 'ANTHROPIC_API_KEY') return hostOf(p.base_url) === ANTHROPIC_HOST ? anthropicKey() : ''
-  return typedKeys.get(p.provider_id) || keyFromFile(p.provider_id) || (p.key_env ? process.env[p.key_env] || '' : '')
+  if (isAnthropicHosted(p)) return anthropicKey()
+  // A provider still naming another server secret (or the Anthropic key
+  // away from Anthropic) gets nothing; checkSettings refuses such a file.
+  if (p.key_env && !KEY_ENV.test(p.key_env)) return ''
+  if (p.key_env === 'ANTHROPIC_API_KEY') return ''
+  return resolveKey(p).key
 }
 
 export interface KeyState {
-  needed: boolean
   configured: boolean
   /** Last 4 characters, never the key. */
   last4: string | null
-  source: 'typed' | 'file' | 'env' | 'none'
-  /** Whether a typed key survives a restart (AI_KEYS_DIR set). */
+  source: KeySource
+  /** The Anthropic key, set in its own field on the Settings page. */
+  anthropic: boolean
+  /** Whether a key typed now survives a restart. */
   persistable: boolean
+  /** The variable AA would also read the key from (not for Anthropic). */
+  env: string | null
 }
 
 export function keyState(p: AiProvider): KeyState {
-  if (!p.key_env) return { needed: false, configured: true, last4: null, source: 'none', persistable: !!process.env.AI_KEYS_DIR }
-  if (p.key_env === 'ANTHROPIC_API_KEY') {
+  if (isAnthropicHosted(p)) {
     const s = anthropicKeyStatus()
-    const source = s.source === 'override' ? 'typed' : s.source === 'file' ? 'file' : s.source === 'env' ? 'env' : 'none'
-    return { needed: true, configured: s.configured, last4: s.last4, source, persistable: s.persistable }
+    const source: KeySource = s.source === 'override' || s.source === 'file' ? 'settings' : s.source === 'env' ? 'environment' : 'none'
+    return { configured: s.configured, last4: s.last4, source, anthropic: true, persistable: s.persistable, env: null }
   }
   const key = providerKey(p)
-  const source = typedKeys.has(p.provider_id) ? 'typed' : keyFromFile(p.provider_id) ? 'file' : key ? 'env' : 'none'
-  return { needed: true, configured: !!key, last4: key ? key.slice(-4) : null, source, persistable: !!process.env.AI_KEYS_DIR }
+  const { source } = key ? resolveKey(p) : { source: 'none' as const }
+  return { configured: !!key, last4: key ? key.slice(-4) : null, source, anthropic: false, persistable: !!process.env.AI_KEYS_DIR, env: keyEnvFor(p) }
 }
 
 /** Keep a key typed into Settings: in AI_KEYS_DIR when set, else until restart. */
@@ -262,16 +339,25 @@ export function setTypedKey(providerId: string, key: string): { persisted: boole
   return { persisted: true }
 }
 
+/** Forget a key typed into Settings; the deployment's key, if any, applies again. */
+export function removeTypedKey(providerId: string): void {
+  typedKeys.delete(providerId)
+  const f = keyFile(providerId)
+  if (f) rmSync(f, { force: true })
+}
+
 // ---------- Clients ----------
 
-// A provider without a key gets a placeholder its server ignores.
-const sdkKey = (p: AiProvider) => providerKey(p) || 'not-needed'
+// A provider without a key gets a placeholder its server ignores. `key`
+// given (a trial with a key typed but not yet saved, or '' for none)
+// replaces the stored one.
+const sdkKey = (p: AiProvider, key?: string) => (key !== undefined ? key : providerKey(p)) || 'not-needed'
 
 /** The model interface for a provider and model: the only place either SDK client is built. */
-export function providerFor(p: AiProvider, model: string): Provider {
+export function providerFor(p: AiProvider, model: string, key?: string): Provider {
   return apiOf(p) === 'openai-compatible'
-    ? openAICompatibleProvider(new OpenAI({ apiKey: sdkKey(p), baseURL: p.base_url }), model)
-    : anthropicProvider(new Anthropic({ apiKey: sdkKey(p), baseURL: p.base_url }), model)
+    ? openAICompatibleProvider(new OpenAI({ apiKey: sdkKey(p, key), baseURL: p.base_url }), model)
+    : anthropicProvider(new Anthropic({ apiKey: sdkKey(p, key), baseURL: p.base_url }), model)
 }
 
 export interface UseTarget {
@@ -287,9 +373,9 @@ export async function targetFor(use: AiUse): Promise<UseTarget | { unavailable: 
   if (!a) return { unavailable: `No AI model is assigned to ${use} — choose one in Settings.` }
   const p = s.providers.find((x) => x.provider_id === a.provider_id)
   if (!p) return { unavailable: `The provider '${a.provider_id}' chosen for ${use} is not in the settings.` }
-  if (p.key_env && !providerKey(p)) {
-    return { unavailable: p.provider_id === CLAUDE_ID ? 'No Anthropic API key — set one in Settings.' : `No key for ${p.label} — set ${p.key_env} or enter one in Settings.` }
-  }
+  // Only Anthropic is known to need a key; another provider without one is
+  // tried as it is, and its own refusal is reported.
+  if (isAnthropicHosted(p) && !providerKey(p)) return { unavailable: 'No Anthropic API key — set one in Settings.' }
   return { provider: providerFor(p, a.model), model: a.model, config: p }
 }
 
@@ -303,12 +389,12 @@ export async function requireTarget(use: AiUse): Promise<UseTarget> {
 // ---------- Model list and Test ----------
 
 /** The models a provider offers (its /v1/models), sorted. */
-export async function listModels(p: AiProvider): Promise<string[]> {
+export async function listModels(p: AiProvider, key?: string): Promise<string[]> {
   if (apiOf(p) === 'openai-compatible') {
-    const page = await new OpenAI({ apiKey: sdkKey(p), baseURL: p.base_url }).models.list()
+    const page = await new OpenAI({ apiKey: sdkKey(p, key), baseURL: p.base_url }).models.list()
     return page.data.map((m) => m.id).sort()
   }
-  const page = await new Anthropic({ apiKey: sdkKey(p), baseURL: p.base_url }).models.list({ limit: 1000 })
+  const page = await new Anthropic({ apiKey: sdkKey(p, key), baseURL: p.base_url }).models.list({ limit: 1000 })
   return page.data.map((m) => m.id).sort()
 }
 
@@ -318,6 +404,8 @@ export interface TestResult {
   /** For a tool test: whether the model answered with a tool call. */
   toolCall?: boolean
   error?: string
+  /** Why it failed, for the page to explain (lib/ai-errors.ts). */
+  reason?: AiFailure
 }
 
 /**
@@ -325,10 +413,10 @@ export interface TestResult {
  * and report whether the model called it: the Ask bar works only with models
  * that call tools.
  */
-export async function testModel(p: AiProvider, model: string, tools = false): Promise<TestResult> {
+export async function testModel(p: AiProvider, model: string, tools = false, key?: string): Promise<TestResult> {
   const started = Date.now()
   try {
-    const res = await providerFor(p, model).complete({
+    const res = await providerFor(p, model, key).complete({
       system: tools ? 'Answer with the tools you are given.' : 'Reply with the single word OK.',
       messages: [{ role: 'user', content: tools ? 'How many chapters does the book have? Use the tool.' : 'Reply with OK.' }],
       tools: tools ? [{ name: 'count_chapters', description: 'Returns the number of chapters in the book', parameters: { type: 'object', properties: {} } }] : [],
@@ -336,6 +424,7 @@ export async function testModel(p: AiProvider, model: string, tools = false): Pr
     const toolCall = res.toolCalls.length > 0
     return { ok: !tools || toolCall, ms: Date.now() - started, ...(tools ? { toolCall } : {}) }
   } catch (err) {
-    return { ok: false, ms: Date.now() - started, error: (err as Error).message }
+    const d = describeAiError(err, p.base_url)
+    return { ok: false, ms: Date.now() - started, error: d.detail, reason: d.reason }
   }
 }

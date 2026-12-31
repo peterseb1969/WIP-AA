@@ -9,7 +9,7 @@ vi.mock('./anthropic-key.js', () => ({
   getKeyStatus: () => ({ configured: !!anthropic.key, source: anthropic.key ? 'env' : 'none', last4: anthropic.key ? anthropic.key.slice(-4) : null, persistable: false }),
 }))
 
-const { checkSettings, defaultSettings, forgetSettings, loadSettings, providerFor, providerKey, saveSettings, setTypedKey, targetFor } = await import('./ai-settings')
+const { checkSettings, defaultSettings, deploymentKeys, forgetSettings, keyState, loadSettings, providerFor, providerKey, removeTypedKey, saveSettings, setTypedKey, targetFor } = await import('./ai-settings')
 
 const omlx = { provider_id: 'omlx', label: 'oMLX', base_url: 'http://host.containers.internal:8092' }
 const claude = { provider_id: 'claude', label: 'Claude', base_url: 'https://api.anthropic.com', key_env: 'ANTHROPIC_API_KEY' }
@@ -23,34 +23,124 @@ beforeEach(() => {
   delete process.env.IMPORT_MODEL
   process.env.WIP_API_KEY = 'wip-secret'
   process.env.AI_KEY_OPENROUTER = 'or-secret-1234'
+  delete process.env.AI_KEYS_DIR
+  delete process.env.AI_PROVIDER_KEYS_FILE
+  for (const id of ['omlx', 'typed-one', 'local', 'qwen', 'openrouter']) removeTypedKey(id)
 })
 
 describe('which key a provider gets', () => {
-  it('none without a key variable', () => {
+  let dir = ''
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'aa-ai-keys-')) })
+  afterEach(() => { rmSync(dir, { recursive: true, force: true }) })
+
+  it('none when nothing is set for its ID', () => {
     expect(providerKey(omlx)).toBe('')
+    expect(keyState(omlx)).toMatchObject({ configured: false, source: 'none', env: 'AI_KEY_OMLX' })
   })
 
-  it('its own AI_KEY_ variable', () => {
+  it('AI_KEY_<ID> from the environment, found by the ID alone', () => {
+    const openrouter = { provider_id: 'openrouter', label: 'OpenRouter', base_url: 'https://openrouter.ai/api/v1', api: 'openai-compatible' as const }
+    expect(providerKey(openrouter)).toBe('or-secret-1234')
+    expect(keyState(openrouter)).toMatchObject({ configured: true, last4: '1234', source: 'environment' })
+    process.env.AI_KEY_LOCAL_QWEN = 'hyphen-key'
+    expect(providerKey({ ...omlx, provider_id: 'local-qwen' })).toBe('hyphen-key')
+  })
+
+  it('the variable an older settings file names, too', () => {
     expect(providerKey({ ...omlx, key_env: 'AI_KEY_OPENROUTER' })).toBe('or-secret-1234')
   })
 
-  it('a typed key only while the provider still names a key variable', () => {
-    delete process.env.AI_KEYS_DIR
-    setTypedKey('typed-one', 'typed-secret')
-    const p = { ...omlx, provider_id: 'typed-one', key_env: 'AI_KEY_TYPED_ONE' }
-    expect(providerKey(p)).toBe('typed-secret')
-    // the same id, edited to another URL and no key variable: no key goes out
-    expect(providerKey({ provider_id: 'typed-one', label: 'x', base_url: 'https://elsewhere.example' })).toBe('')
+  it("the deployment's keys file, by ID: comments, blanks and malformed lines skipped", () => {
+    process.env.AI_PROVIDER_KEYS_FILE = join(dir, 'ai-provider-keys')
+    writeFileSync(process.env.AI_PROVIDER_KEYS_FILE, '# keys for this install\n\nomlx = sk-local-abcd\nBad ID=x\n=nothing\nqwen=\n')
+    expect([...deploymentKeys()]).toEqual([['omlx', 'sk-local-abcd']])
+    expect(keyState(omlx)).toMatchObject({ configured: true, last4: 'abcd', source: 'deployment' })
+    // read on every call: a rotated secret applies without a restart
+    writeFileSync(process.env.AI_PROVIDER_KEYS_FILE, 'omlx=sk-local-efgh\n')
+    expect(providerKey(omlx)).toBe('sk-local-efgh')
   })
 
-  it('never another server secret, whatever the settings name', () => {
+  it('a key typed in Settings first, then the deployment, then the environment', () => {
+    process.env.AI_KEY_OMLX = 'from-env'
+    expect(keyState(omlx).source).toBe('environment')
+    process.env.AI_PROVIDER_KEYS_FILE = join(dir, 'ai-provider-keys')
+    writeFileSync(process.env.AI_PROVIDER_KEYS_FILE, 'omlx=from-deployment\n')
+    expect(providerKey(omlx)).toBe('from-deployment')
+    setTypedKey('omlx', 'typed-here')
+    expect(keyState(omlx)).toMatchObject({ source: 'settings', last4: 'here' })
+    removeTypedKey('omlx')
+    expect(providerKey(omlx)).toBe('from-deployment')
+    delete process.env.AI_KEY_OMLX
+  })
+
+  it('a typed key is kept in AI_KEYS_DIR, readable by the owner only', () => {
+    process.env.AI_KEYS_DIR = join(dir, 'ai-keys')
+    expect(setTypedKey('omlx', 'kept-key')).toEqual({ persisted: true })
+    expect(readFileSync(join(dir, 'ai-keys', 'omlx'), 'utf-8')).toBe('kept-key')
+  })
+
+  it('never another server secret, whatever an older file names', () => {
     expect(providerKey({ ...omlx, key_env: 'WIP_API_KEY' })).toBe('')
   })
 
-  it('the Anthropic key only on Anthropic', () => {
+  it('the Anthropic key only on Anthropic, over its own API', () => {
     anthropic.key = 'sk-ant-xyz'
     expect(providerKey(claude)).toBe('sk-ant-xyz')
+    expect(providerKey({ ...claude, key_env: undefined })).toBe('sk-ant-xyz')
+    expect(keyState(claude)).toMatchObject({ anthropic: true, configured: true, env: null })
     expect(providerKey({ ...omlx, key_env: 'ANTHROPIC_API_KEY' })).toBe('')
+    expect(providerKey({ ...claude, api: 'openai-compatible' })).toBe('')
+    // a typed key or a variable for the ID "claude" never replaces it
+    process.env.AI_KEY_CLAUDE = 'other'
+    expect(providerKey(claude)).toBe('sk-ant-xyz')
+    delete process.env.AI_KEY_CLAUDE
+  })
+})
+
+describe('keys saved with the settings', () => {
+  const local = { provider_id: 'local', label: 'Local', base_url: 'https://macstudio.internal/omlx/v1', api: 'openai-compatible' as const }
+  const set = { providers: [claude, local], assignments: [{ use: 'ASK' as const, provider_id: 'local', model: 'Qwen4' }] }
+
+  it('a key typed for a new provider is kept by the same save', async () => {
+    await saveSettings(set, { local: ' sk-local-1234 ' })
+    expect(keyState(local)).toMatchObject({ configured: true, source: 'settings', last4: '1234' })
+  })
+
+  it('refuses a key for a provider not in the list, or for Anthropic, and stores nothing', async () => {
+    await expect(saveSettings(set, { nowhere: 'x' })).rejects.toThrow(/'nowhere', which is not in the list/)
+    await expect(saveSettings(set, { claude: 'sk-ant-1' })).rejects.toThrow(/set the Anthropic key in its own field/)
+    expect((await loadSettings()).source).toBe('default')
+  })
+
+  it('drops a typed key when its provider moves to another address or API', async () => {
+    await saveSettings(set, { local: 'sk-local-1234' })
+    await saveSettings({ ...set, providers: [claude, { ...local, base_url: 'https://macstudio.internal/omlx/v1/' }] })
+    expect(providerKey(local)).toBe('sk-local-1234') // a trailing slash is the same address
+    const moved = { ...local, base_url: 'https://elsewhere.example/v1' }
+    await saveSettings({ ...set, providers: [claude, moved] })
+    expect(providerKey(moved)).toBe('')
+  })
+
+  it('drops a typed key when its provider is removed', async () => {
+    await saveSettings(set, { local: 'sk-local-1234' })
+    await saveSettings({ providers: [claude], assignments: [] })
+    expect(providerKey(local)).toBe('')
+  })
+
+  it('a new key given with a move is kept', async () => {
+    await saveSettings(set, { local: 'old-key' })
+    const moved = { ...local, base_url: 'https://elsewhere.example/v1' }
+    await saveSettings({ ...set, providers: [claude, moved] }, { local: 'new-key' })
+    expect(providerKey(moved)).toBe('new-key')
+  })
+})
+
+describe('a use whose provider has no key', () => {
+  it('is tried as it is, unless the provider is Anthropic', async () => {
+    const local = { provider_id: 'local', label: 'Local', base_url: 'http://host.containers.internal:8092/v1', api: 'openai-compatible' as const }
+    await saveSettings({ providers: [claude, local], assignments: [{ use: 'ASK', provider_id: 'local', model: 'm' }, { use: 'ANALYSE', provider_id: 'claude', model: 'c' }] })
+    expect('unavailable' in await targetFor('ASK')).toBe(false)
+    expect(await targetFor('ANALYSE')).toEqual({ unavailable: 'No Anthropic API key — set one in Settings.' })
   })
 })
 
@@ -111,7 +201,7 @@ describe('the settings file', () => {
   let dir = ''
   beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'aa-ai-settings-')) })
   afterEach(() => { rmSync(dir, { recursive: true, force: true }) })
-  const local = { provider_id: 'local', label: 'Local Qwen', base_url: 'http://host.containers.internal:8092/v1/', api: 'openai-compatible' as const }
+  const local = { provider_id: 'local', label: 'Local Qwen', base_url: ' http://host.containers.internal:8092/v1/ ', api: 'openai-compatible' as const }
   const mine = { providers: [claude, local], assignments: [{ use: 'IMPORT_EXTRACT' as const, provider_id: 'local', model: ' Qwen4 ' }] }
 
   it('is written on save, versioned, and read back', async () => {
@@ -122,7 +212,7 @@ describe('the settings file', () => {
     const second = await saveSettings(mine)
     expect(second.version).toBe(2)
     const onDisk = JSON.parse(readFileSync(process.env.AI_SETTINGS_FILE, 'utf-8'))
-    // Cleaned on the way in: no trailing slash, trimmed model, api always written.
+    // Cleaned on the way in: no spaces or trailing slash, trimmed model, api always written.
     expect(onDisk.providers[1]).toEqual({ provider_id: 'local', label: 'Local Qwen', base_url: 'http://host.containers.internal:8092/v1', api: 'openai-compatible' })
     expect(onDisk.providers[0].api).toBe('anthropic')
     expect(onDisk.assignments).toEqual([{ use: 'IMPORT_EXTRACT', provider_id: 'local', model: 'Qwen4' }])
