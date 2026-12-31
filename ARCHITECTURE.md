@@ -68,7 +68,7 @@ src/
     ├── MediaLibraryPage.tsx   Every image, where it is used, upload, permanent delete
     ├── PromptsPage.tsx        The writer's prompt library for Analyse
     ├── ImportPage.tsx         Import wizard (upload → structure → entities → confirm incl. book details → importing → done)
-    └── SettingsPage.tsx       Anthropic key (set/rotate at runtime)
+    └── SettingsPage.tsx       AI models (components/AiModelsSection.tsx): provider cards, Claude's key among them; the model per use
 
 server/
 ├── index.ts                  Express app at the root of AA's origin: health, app-config, /server-api/books, /api/ask, /api/import/*, /api/book (contents, delete), /wip proxy;
@@ -78,10 +78,10 @@ server/
 ├── analyse.ts                Analyse endpoint (prompts built in the browser)
 ├── import.ts                 Chapter/scene parser + Claude entity extraction
 ├── bootstrap.routes.ts       GET /server-api/bootstrap/status, POST /server-api/bootstrap/run (SSE)
-├── config.routes.ts          Runtime Anthropic key; AI models (/server-api/config/ai: state, setup, save, model list, Test, typed keys)
+├── config.routes.ts          AI models (/server-api/config/ai: state, save with keys, model list, Test, remove a typed key)
 ├── demo.routes.ts            GET /server-api/demo/status, POST /server-api/demo/load (SSE)
 ├── demo/book.ts              The demo novel as data (loaded by lib/demo-book.ts)
-├── lib/                      ai-settings.ts (providers, their API and the model per use, from AI_SETTINGS_FILE, env fallback, key rules), llm.ts + agent-loop.ts (one interface over the Anthropic and OpenAI-compatible APIs, and the Ask bar's tool loop), books.ts (which namespaces are books, the ?book= check), bootstrap.ts (seed-driven bootstrap, per book), book-space.ts (what a book is: empty? contents, delete all), demo-book.ts (loads the demo into an empty book), anthropic-key.ts, wip-api.ts, sse.ts
+├── lib/                      ai-settings.ts (providers, their API and the model per use, from AI_SETTINGS_FILE, env fallback; keys by provider ID: typed, AI_PROVIDER_KEYS_FILE, AI_KEY_<ID>), ai-errors.ts (why a provider call failed, for Settings to explain), llm.ts + agent-loop.ts (one interface over the Anthropic and OpenAI-compatible APIs, and the Ask bar's tool loop), books.ts (which namespaces are books, the ?book= check), bootstrap.ts (seed-driven bootstrap, per book), book-space.ts (what a book is: empty? contents, delete all), demo-book.ts (loads the demo into an empty book), anthropic-key.ts, wip-api.ts, sse.ts
 ├── seed/                     Terminologies and templates the bootstrap creates
 └── prompts/assistant.md      Optional system prompt supplement for the Ask bar
 

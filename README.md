@@ -77,10 +77,12 @@ The server expects a WIP backend reachable via the proxy. The `@wip/proxy` middl
 | `WIP_API_KEY` | `dev_master_key_for_testing` | API key for WIP backend. The server reads only this variable; the fallback is refused by current installs |
 | `WIP_API_KEY_FILE` | — | Set in `.env`. Read by the test configs (`playwright.config.ts`, `vitest.integration.config.ts`), **not yet by the server** (see KNOWN_ISSUES) |
 | `ANTHROPIC_API_KEY` | — | Key of the built-in Claude provider (sent to api.anthropic.com only) |
-| `ANTHROPIC_API_KEY_FILE` | — | Key file; a key set on the Settings page is written here and survives restarts |
+| `ANTHROPIC_API_KEY_FILE` | — | Key file; a key entered on the Claude card in Settings → AI models is written here and survives restarts |
 | `CLAUDE_MODEL`, `ANALYSE_MODEL`, `IMPORT_MODEL` | `claude-haiku-4-5-20251001` | Models in effect while no AI settings are saved |
 | `AI_SETTINGS_FILE` | — | JSON file holding Settings → AI models (deployed: `/data/ai-settings.json` on the settings volume); without it a save lasts until restart |
-| `AI_KEY_<NAME>` | — | Keys of further AI providers; a provider names its variable in Settings (only `ANTHROPIC_API_KEY` and `AI_KEY_*` are accepted). The wip-deploy manifest declares none, so on a deployed install type the key in Settings instead, where `AI_KEYS_DIR` keeps it |
+| `AI_PROVIDER_KEYS_FILE` | — | Keys the deployment supplies for AI providers: a file of `<provider_id>=<key>` lines (`#` comments), from an operator secret. Read on every call. A key typed in Settings comes first |
+| `AI_KEY_<PROVIDER_ID>` | — | A provider's key from the environment (ID upper-cased, hyphens as underscores), after the two above. For a bare `npm run dev`; the wip-deploy manifest declares none |
+| `NODE_EXTRA_CA_CERTS` | — | Node's own: a PEM file of extra certificate authorities, for a provider whose HTTPS certificate is signed by a private CA (e.g. `https://macstudio.internal`) |
 | `AI_KEYS_DIR` | — | Writable directory (deployed: `/data/ai-keys`): keys typed into Settings → AI models are kept there and survive restarts |
 | `SESSION_TTL_MINUTES` | `30` | Ask bar session timeout |
 | `MAX_TURNS` | `15` | Max tool-call turns per ask bar question |
