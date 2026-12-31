@@ -80,7 +80,7 @@ The server expects a WIP backend reachable via the proxy. The `@wip/proxy` middl
 | `ANTHROPIC_API_KEY_FILE` | — | Key file; a key set on the Settings page is written here and survives restarts |
 | `CLAUDE_MODEL`, `ANALYSE_MODEL`, `IMPORT_MODEL` | `claude-haiku-4-5-20251001` | Models in effect while no AI settings are saved |
 | `AI_SETTINGS_FILE` | — | JSON file holding Settings → AI models (deployed: `/data/ai-settings.json` on the settings volume); without it a save lasts until restart |
-| `AI_KEY_<NAME>` | — | Keys of further AI providers; a provider names its variable in Settings (only `ANTHROPIC_API_KEY` and `AI_KEY_*` are accepted) |
+| `AI_KEY_<NAME>` | — | Keys of further AI providers; a provider names its variable in Settings (only `ANTHROPIC_API_KEY` and `AI_KEY_*` are accepted). The wip-deploy manifest declares none, so on a deployed install type the key in Settings instead, where `AI_KEYS_DIR` keeps it |
 | `AI_KEYS_DIR` | — | Writable directory (deployed: `/data/ai-keys`): keys typed into Settings → AI models are kept there and survive restarts |
 | `SESSION_TTL_MINUTES` | `30` | Ask bar session timeout |
 | `MAX_TURNS` | `15` | Max tool-call turns per ask bar question |

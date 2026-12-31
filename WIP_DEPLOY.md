@@ -36,10 +36,10 @@ The manifest is BE-YAC territory; read it in the WIP repo rather than a copy her
 - `app_metadata.label: aa`: the app's origin is `https://aa.<hostname>/`, served at its root. There is no `APP_BASE_PATH` or `VITE_BASE_PATH` any more, and no `/apps/aa` prefix (CASE-1103; an image built for the prefix cannot be served by an install after the cut).
 - `routes: [{path: /, auth_required: true}]` and `healthcheck.endpoint: /api/health`, which answers without WIP.
 - `spec.namespaces`: `aa` (role `main`, env `WIP_NAMESPACE`, `deletion_mode: full`). Further books are reserved per install with `wip-deploy app-namespace add wip-aa <book> --setting deletion_mode=full`.
-  - **Wanted (CASE-1671, WIP repo):** the `aa-settings` namespace (role `settings`, env `SETTINGS_NAMESPACE`) is retired: AA keeps its AI settings in a file now and reads neither. Remove it from `spec.namespaces`.
-- **Storage:** the `settings` volume at `/data`. It holds `ANTHROPIC_API_KEY_FILE=/data/anthropic-key` today. **Wanted (CASE-1671, WIP repo):** `AI_SETTINGS_FILE=/data/ai-settings.json` (Settings → AI models) and `AI_KEYS_DIR=/data/ai-keys` (keys typed for other providers), both literals under `env.optional`, so both survive a restart.
+  - The `aa-settings` namespace (role `settings`, env `SETTINGS_NAMESPACE`) is no longer reserved (CASE-1674, WIP `f47d37d1`, 2026-12-24): AA keeps its AI settings in a file and reads neither.
+- **Storage:** the `settings` volume at `/data` holds `ANTHROPIC_API_KEY_FILE=/data/anthropic-key`, `AI_SETTINGS_FILE=/data/ai-settings.json` (Settings → AI models) and `AI_KEYS_DIR=/data/ai-keys` (keys typed for other providers), all literals under `env.optional`, so settings and typed keys survive a restart (CASE-1674, WIP `f47d37d1`). On 2026-12-31 the `default` install's AA container carried all three and no `SETTINGS_NAMESPACE`.
 - Ports `http` 3014 and `dev` 5180; `WIP_BASE_URL` from the router; `MCP_URL` / `MCP_TRANSPORT` for the Ask agent; `ANTHROPIC_API_KEY` supplied by the operator. The deployer derives the app's own key (`app-wip-aa`) and sets `WIP_API_KEY`.
-- `image.tag`: bump it to the tag CI built whenever AA's image changes (`pull_policy` caches by tag).
+- `image.tag`: bump it to the tag CI built whenever AA's image changes (`pull_policy` caches by tag). Pinned to `20261222a` (AA `81f7ade`, amd64 and arm64) since WIP `f47d37d1`. An install whose saved spec overrides the tag keeps its old image on a plain `redeploy`; move it with `wip-deploy add-app wip-aa --tag <tag> --name <install>`. An image older than `20261222a` still needs `aa-settings`, so it must not run under this manifest.
 
 ## Local verification
 
